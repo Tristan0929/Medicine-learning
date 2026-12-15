@@ -1,5 +1,10 @@
 /* ==========================================================================
-   医学复习助手 —— 前端主逻辑（含全局 AI 问答侧栏、划词提问、逐字稿梳理、记忆级联管理）
+   医学复习助手 —— 前端主逻辑
+   - 专业度为先 + 控制篇幅 + 自动判别输入类型（已整理笔记/MD vs 原始逐字稿/教材）
+   - 善用 Mermaid 思维导图 / 块状图 / 鱼骨图 / 表格辅助记忆，严禁脱离原文与虚构
+   - 真文字层 PDF（原生打印） + 导出 MD + 导出 Anki (.txt)
+   - 可收起悬浮目录 + 右侧可拖拽调宽/可收起 AI 助教 + 全站划词提问
+   - 章节记忆、闪卡、术语表、对话强绑定，删除记忆同步清理
    ========================================================================== */
 
 (() => {
@@ -7,6 +12,14 @@
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+  if (window.mermaid) {
+    mermaid.initialize({ startOnLoad: false, theme: 'neutral', securityLevel: 'loose' });
+  }
+  if (window.pdfjsLib && window.pdfjsLib.GlobalWorkerOptions) {
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+      'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  }
 
   const store = {
     get(key, fallback) {
@@ -25,9 +38,36 @@
     toast._t = setTimeout(() => t.classList.remove('show'), 2600);
   }
 
-  function renderMarkdown(el, text) {
+  // 渲染 Markdown + Mermaid 图表 + 自动刷新悬浮目录
+  async function renderMarkdown(el, text) {
     el.classList.add('md');
-    el.innerHTML = marked.parse(text || '');
+    const raw = text || '';
+    const mermaidBlocks = [];
+    const protectedMd = raw.replace(/```mermaid\s*([\s\S]*?)```/gi, (_, code) => {
+      const idx = mermaidBlocks.length;
+      mermaidBlocks.push(code.trim());
+      return `\n<div class="mermaid" data-mermaid-idx="${idx}"></div>\n`;
+    });
+
+    el.innerHTML = marked.parse(protectedMd);
+
+    if (window.mermaid && mermaidBlocks.length) {
+      const nodes = Array.from(el.querySelectorAll('.mermaid'));
+      for (const node of nodes) {
+        const idx = Number(node.dataset.mermaidIdx);
+        const code = mermaidBlocks[idx] || '';
+        try {
+          const { svg } = await mermaid.render(`mmd_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`, code);
+          node.innerHTML = svg;
+        } catch {
+          node.innerHTML = `<pre><code>${escapeHtml(code)}</code></pre>`;
+        }
+      }
+    }
+
+    if (el.id === 'notesOutput') {
+      rebuildFloatingToc(el);
+    }
   }
 
   // ------------------ 服务商预设 ------------------
@@ -124,7 +164,7 @@
     } finally {
       el.classList.remove('typing-cursor');
     }
-    renderMarkdown(el, text);
+    await renderMarkdown(el, text);
     return text;
   }
 
@@ -144,6 +184,10 @@
     $$('.panel').forEach((p) => p.classList.remove('active'));
     $(`.tab[data-tab="${tabName}"]`)?.classList.add('active');
     $(`#tab-${tabName}`)?.classList.add('active');
+    if (tabName === 'notes') {
+      const out = $('#notesOutput');
+      if (out && out.querySelector('h1, h2, h3, h4')) rebuildFloatingToc(out);
+    }
   }
 
   /* ======================================================================
@@ -175,7 +219,7 @@
   }
 
   /* ======================================================================
-     章节教材记忆（串联教材梳理、闪卡、术语表、AI 侧栏）
+     章节记忆（与闪卡、术语表、AI 对话强绑定）
      ====================================================================== */
   function getMaterials() { return store.get('materials', []); }
   function saveMaterials(list) {
@@ -199,9 +243,8 @@
 
   function deriveCleanChapterTitle(customTitle, organizedMd, rawInput) {
     const manual = String(customTitle || '').trim();
-    if (manual) return manual.slice(0, 40);
+    if (manual) return manual.slice(0, 42);
 
-    // 从整理后的笔记中找第一个有意义的 Markdown 标题或首行
     const lines = String(organizedMd || '').split('\n').map((l) => l.trim()).filter(Boolean);
     for (const line of lines) {
       const cleaned = line
@@ -209,16 +252,16 @@
         .replace(/^【|】$/g, '')
         .replace(/[*`]/g, '')
         .trim();
-      if (cleaned && cleaned.length >= 2 && !/^(重点提炼|易混|记忆方法|课程事项)/.test(cleaned)) {
+      if (cleaned && cleaned.length >= 2 && !/^(知识脉络|结构图解|对比|术语)/.test(cleaned)) {
         return cleaned.slice(0, 36);
       }
     }
 
     const fallback = String(rawInput || '').replace(/\s+/g, ' ').trim().slice(0, 28);
-    return fallback ? `${fallback}…` : `复习记录_${new Date().toLocaleDateString('zh-CN')}`;
+    return fallback ? `${fallback}…` : `章节记录_${new Date().toLocaleDateString('zh-CN')}`;
   }
 
-  function upsertCurrentMaterial({ customTitle, sourceType, rawInput, organizedMd, createNew = false }) {
+  function upsertCurrentMaterial({ customTitle, rawInput, organizedMd, createNew = false }) {
     const list = getMaterials();
     let cur = createNew ? null : list.find((m) => m.id === getActiveMaterialId());
     const now = Date.now();
@@ -228,7 +271,6 @@
       cur = {
         id: 'mat_' + now + '_' + Math.random().toString(36).slice(2, 6),
         title: finalTitle,
-        sourceType: sourceType || 'textbook',
         rawInput: rawInput || '',
         organizedMd: organizedMd || '',
         createdAt: now,
@@ -236,7 +278,6 @@
       list.unshift(cur);
     } else {
       cur.title = finalTitle;
-      if (sourceType) cur.sourceType = sourceType;
       if (typeof rawInput === 'string') cur.rawInput = rawInput;
       if (typeof organizedMd === 'string') cur.organizedMd = organizedMd;
       cur.updatedAt = now;
@@ -267,29 +308,30 @@
     list.forEach((m) => {
       const opt = document.createElement('option');
       opt.value = m.id;
-      const tag = m.sourceType === 'transcript' ? '[逐字稿] ' : '';
-      opt.textContent = tag + m.title;
+      opt.textContent = m.title;
       if (cur && cur.id === m.id) opt.selected = true;
       sel.appendChild(opt);
     });
   }
 
-  function switchToMaterial(id) {
+  async function switchToMaterial(id) {
     const list = getMaterials();
     const target = list.find((m) => m.id === id);
     if (!target) return;
     setActiveMaterialId(target.id);
     $('#notesChapterTitle').value = target.title || '';
-    $('#notesSourceType').value = target.sourceType || 'textbook';
     $('#notesInput').value = target.rawInput || '';
     if (target.organizedMd) {
-      renderMarkdown($('#notesOutput'), target.organizedMd);
-      $('#notesExport').disabled = false;
+      await renderMarkdown($('#notesOutput'), target.organizedMd);
+      $('#notesExportMd').disabled = false;
+      $('#notesExportPdf').disabled = false;
       $('#notesActions').style.display = 'flex';
     } else {
       $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
-      $('#notesExport').disabled = true;
+      $('#notesExportMd').disabled = true;
+      $('#notesExportPdf').disabled = true;
       $('#notesActions').style.display = 'none';
+      rebuildFloatingToc($('#notesOutput'));
     }
     renderMaterialSelect();
     updateAIContextBadge();
@@ -303,13 +345,13 @@
     closeModal();
   };
 
-  // 回看记忆里删除某一条时，级联删除整页所有部分的对应记忆
-  window.deleteMaterialCascade = function(materialId) {
+  // 回看记忆中删除某条时，严格同步删除该教材下的闪卡、术语表、对话记录
+  window.deleteMaterialCascade = async function(materialId) {
     const list = getMaterials();
     const target = list.find((m) => m.id === materialId);
     if (!target) return;
 
-    if (!confirm(`确定删除「${target.title}」吗？\n该章节下的梳理笔记、关联闪卡、关联术语及关联对话将被全部删除，不可撤销。`)) {
+    if (!confirm(`确定删除章节记忆「${target.title}」吗？\n该章节关联的梳理笔记、闪卡、术语表及 AI 对话将被一并删除，不可恢复。`)) {
       return;
     }
 
@@ -322,13 +364,15 @@
       const fallback = getMaterials()[0] || null;
       setActiveMaterialId(fallback ? fallback.id : '');
       if (fallback) {
-        switchToMaterial(fallback.id);
+        await switchToMaterial(fallback.id);
       } else {
         $('#notesChapterTitle').value = '';
         $('#notesInput').value = '';
         $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
-        $('#notesExport').disabled = true;
+        $('#notesExportMd').disabled = true;
+        $('#notesExportPdf').disabled = true;
         $('#notesActions').style.display = 'none';
+        rebuildFloatingToc($('#notesOutput'));
       }
     }
 
@@ -341,7 +385,7 @@
     renderGlossary($('#glossarySearch')?.value.trim() || '');
     refreshStorageHint();
     closeModal();
-    toast(`已彻底删除「${target.title}」及所有关联记忆`);
+    toast(`已删除「${target.title}」及其全部关联闪卡、术语与对话`);
   };
 
   function initMemoryBar() {
@@ -360,12 +404,11 @@
       const html = list.map((m) => {
         const cCnt = cards.filter((c) => c.materialId === m.id).length;
         const gCnt = glossary.filter((g) => g.materialId === m.id).length;
-        const typeLabel = m.sourceType === 'transcript' ? '逐字稿整理' : '教材梳理';
         return `
           <div style="border:1px solid #dde6ef;border-radius:10px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
             <div style="min-width:0;">
               <div style="font-weight:600;color:#135a91;word-break:break-all;">${escapeHtml(m.title)}</div>
-              <div style="font-size:12px;color:#6b7a8d;">${typeLabel} · 闪卡 ${cCnt} 张 · 术语 ${gCnt} 条</div>
+              <div style="font-size:12px;color:#6b7a8d;">关联闪卡 ${cCnt} 张 · 关联术语 ${gCnt} 条</div>
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0;">
               <button class="btn ghost small-btn" onclick="selectMaterialFromModal('${m.id}')">调用</button>
@@ -387,13 +430,11 @@
         chatSessions: getChatSessions(),
         reviewCfg: getReviewCfg(),
       };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `医学复习助手_记忆备份_${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadTextFile(
+        `医学复习助手_记忆备份_${new Date().toISOString().slice(0, 10)}.json`,
+        JSON.stringify(payload, null, 2),
+        'application/json;charset=utf-8'
+      );
       toast('已导出记忆备份 JSON');
     });
   }
@@ -481,65 +522,130 @@
   }
 
   /* ======================================================================
-     教材 / 逐字稿梳理
+     教材 / 整理稿梳理（自动识别类型 + 专业度优先 + 篇幅克制 + 图表/表格辅助）
      ====================================================================== */
+  const NOTES_SYSTEM_PROMPT = `你是一位严谨的学科助教与复习结构化专家。用户通常贴入“已经由逐字稿转化/整理好的内容”（多为 Markdown 或结构化文本），偶尔也会贴入原始逐字稿或教材/PDF提取文本。
+
+【第一步：自动判别输入类型（不输出冗长废话）】
+- 若输入已是“整理好的笔记 / Markdown 稿”：保留原有专业知识骨架与核心细节，重点提升结构清晰度、段落辨识度，并补强**思维导图（Mermaid）**、**块状/流程或鱼骨图（Mermaid）**、**对比表格**与**记忆抓手**，避免简单重复原文。
+- 若输入是“原始逐字稿 / 零散教材文本”：先清理口语废话、断行错乱与明显识别错字，再按上述结构化方式提炼。
+
+【核心准则：专业度第一 · 篇幅克制 · 严禁虚构】
+1. **专业度首位**：准确使用学科术语、机制、分期/分类、鉴别要点与数值；涉及公式使用规范 LaTeX（行内 \`$...$\`，行间 \`$$...$$\`）。
+2. **严禁脱离原文与虚构**：所有事实、结论、机制、病例与数据必须严格源自输入内容本身；输入未提及的内容绝不编造，不确定处如实说明。
+3. **控制篇幅，拒绝无意义长列表**：精炼表达，避免把所有句子都拆成冗长的 bullet list；优先用清晰段落、**对比表格**、**Mermaid 思维导图（\`mindmap\`）**、**块状/因果鱼骨图（\`flowchart LR\` 或 \`flowchart TD\`）**组织关系与记忆逻辑。
+4. **直接输出**：不要“好的/没问题/以下是为你整理的笔记”等客套前缀，直接开始输出。
+
+【正反例对比】
+【❌ 错误示范】（无视已有结构瞎改 + 堆砌20条长短句 bullet + 编造原文没有的结论）
+### 要点汇总
+- 知识点1……（冗长复述）
+- 知识点2……（原文未提及的指南推荐）
+- 知识点3……
+
+【✅ 正确示范】（专业精准 + 篇幅克制 + 思维导图/鱼骨图/表格辅助记忆 + 严守原文）
+### 核心知识梳理
+（紧扣输入内容的精炼阐释，段落分明）
+
+### 知识脉络思维导图
+\`\`\`mermaid
+mindmap
+  root((核心主题))
+    核心机制
+      关键要点A
+      关键要点B
+    鉴别与记忆
+      对比维度1
+      记忆锚点
+\`\`\`
+
+### 因果/机制鱼骨图与对比表
+\`\`\`mermaid
+flowchart LR
+  Factor1[诱因/条件1] --> Core[核心病理/原理]
+  Factor2[诱因/条件2] --> Core
+  Core --> Out1[表现/特征1]
+  Core --> Out2[表现/特征2]
+\`\`\`
+
+| 对比维度 | 要点 A | 要点 B |
+| :--- | :--- | :--- |
+| 核心特征 | ... | ... |
+| 记忆抓手 | ... | ... |`;
+
   function stripGlossarySectionFromMarkdown(md) {
     if (!md) return '';
-    // 移除「## 英文名词」或「### 英文名词」及之后的表格段落
-    return md.replace(/\n{1,2}#{2,3}\s*(?:英文名词|专业术语表|术语归纳)[\s\S]*$/i, '').trim();
+    return md.replace(/\n{1,2}#{2,4}\s*(?:英文名词|专业术语表|术语归纳)[\s\S]*$/i, '').trim();
+  }
+
+  async function extractTextFromUploadedFile(file) {
+    const name = (file.name || '').toLowerCase();
+    if (name.endsWith('.pdf') && window.pdfjsLib) {
+      const buf = await file.arrayBuffer();
+      const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+      const pages = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const content = await page.getTextContent();
+        const text = content.items.map((it) => it.str).join(' ');
+        pages.push(text);
+      }
+      return pages.join('\n\n');
+    }
+    return await file.text();
   }
 
   function initNotes() {
+    $('#notesFileInput').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      $('#notesFileName').textContent = file.name;
+      toast('正在读取文件…');
+      try {
+        const text = await extractTextFromUploadedFile(file);
+        $('#notesInput').value = text.trim();
+        if (!$('#notesChapterTitle').value.trim()) {
+          $('#notesChapterTitle').value = file.name.replace(/\.(pdf|md|markdown|txt)$/i, '');
+        }
+        toast('文件内容已载入');
+      } catch (err) {
+        toast('读取文件失败：' + err.message);
+      }
+    });
+
     $('#notesRun').addEventListener('click', async () => {
       if (!ensureConfigured()) return;
       const src = $('#notesInput').value.trim();
-      if (!src) return toast('请先粘贴教材内容或录音逐字稿');
+      if (!src) return toast('请先粘贴内容或导入文件');
 
       const withEn = $('#notesEnglish').checked;
-      const sourceType = $('#notesSourceType').value;
       const customTitle = $('#notesChapterTitle').value.trim();
 
-      let sys =
-        '你是一位资深医学教师与学科助教。请用简体中文、规范 Markdown 输出结构化复习笔记。\n' +
-        '【核心要求】\n' +
-        '1. 直接输出笔记正文，不要输出“好的”“没问题”等客套前缀。\n' +
-        '2. 若输入是课堂录音逐字稿，务必先清洗口语废话（嗯、啊、那个、重复口头禅）并结合医学语境修复同音识别错字，将零散口语整合成逻辑通顺、段落完整的严谨讲义，保留具体机理、数值、案例与考点细节，不可过度干瘪概括。\n' +
-        '3. 合理使用分级标题（###、####）、加粗与对比表格，涉及公式使用规范 LaTeX（$...$）。';
-
-      let prompt =
-        (sourceType === 'transcript'
-          ? '下面是一段课堂录音转写逐字稿，请帮我清洗噪音并整理成高质量医学复习笔记：\n'
-          : '请阅读下面的医学教材内容，帮我做高质量复习笔记：\n') +
-        '1. 【核心章节标题】第一行用 `### 章节主题名` 给出精准章节名。\n' +
-        '2. 【重点精讲】按知识逻辑分层级梳理核心概念、病因/机制、临床表现、诊断与治疗原则。\n' +
-        '3. 【易混与考点陷阱】指出常考细节、鉴别要点与容易混淆之处。\n' +
-        '4. 【记忆口诀与联想】给出实用的记忆方法或对比表。\n';
-
+      let userPrompt =
+        '请先自动判别下面输入文本属于“已整理的笔记/Markdown”还是“原始逐字稿/教材/零散文本”，再按专业度优先、篇幅克制、善用图表与表格的原则生成复习笔记：\n';
       if (withEn) {
-        prompt +=
-          '5. 【英文名词归纳】在笔记最后单独一节，标题严格写作 `## 英文名词`，' +
-          '用 Markdown 表格列出，表头为 `|英文|中文|说明/记忆点|`。\n';
+        userPrompt +=
+          '同时在末尾附上一节 `### 专业术语表`，用 Markdown 表格列出核心术语/英文、中文释义与简明记忆点。\n';
       }
-      prompt += '\n待整理文本如下：\n"""\n' + src + '\n"""';
+      userPrompt += '\n输入内容如下：\n"""\n' + src + '\n"""';
 
       const btn = $('#notesRun');
       btn.disabled = true;
-      btn.textContent = '整理中…';
+      btn.textContent = '梳理中…';
       try {
         const md = await chatToElement($('#notesOutput'), [
-          { role: 'system', content: sys },
-          { role: 'user', content: prompt },
+          { role: 'system', content: NOTES_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
         ]);
-        $('#notesExport').disabled = false;
+        $('#notesExportMd').disabled = false;
+        $('#notesExportPdf').disabled = false;
         $('#notesActions').style.display = 'flex';
         $('#notesToGlossary').style.display = withEn ? 'inline-block' : 'none';
 
-        // 保存为一条新的章节记忆（若当前输入框内容与当前记忆不同则新建一条，避免覆盖旧章节）
         const curMat = getActiveMaterial();
         const isDifferentDoc = !curMat || (curMat.rawInput || '').trim() !== src;
         const savedMat = upsertCurrentMaterial({
           customTitle,
-          sourceType,
           rawInput: src,
           organizedMd: md,
           createNew: isDifferentDoc,
@@ -547,18 +653,27 @@
         if (!customTitle) {
           $('#notesChapterTitle').value = savedMat.title;
         }
-        toast('笔记已生成并同步至 AI 助教');
+        toast('已生成结构化笔记并关联当前章节');
       } catch (err) {
-        $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
+        $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${escapeHtml(err.message)}</p>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '生成笔记';
+        btn.textContent = '生成结构化笔记';
       }
     });
 
-    $('#notesExport').addEventListener('click', () => {
-      const title = $('#notesChapterTitle').value.trim() || '教材复习笔记';
-      exportPDF($('#notesOutput'), title);
+    $('#notesExportMd').addEventListener('click', () => {
+      const cur = getActiveMaterial();
+      const md = cur?.organizedMd || $('#notesOutput').innerText.trim();
+      if (!md) return toast('没有可导出的内容');
+      const title = $('#notesChapterTitle').value.trim() || cur?.title || '复习笔记';
+      downloadTextFile(`${title}.md`, md, 'text/markdown;charset=utf-8');
+      toast('已导出 Markdown (.md)');
+    });
+
+    $('#notesExportPdf').addEventListener('click', () => {
+      const title = $('#notesChapterTitle').value.trim() || '复习笔记';
+      exportTextLayerPDF($('#notesOutput'), title);
     });
 
     $('#notesToCards').addEventListener('click', () => {
@@ -571,23 +686,71 @@
       extractGlossaryFrom(cur?.organizedMd || $('#notesInput').value.trim());
     });
 
-    $('#notesRemoveGlossarySection').addEventListener('click', () => {
+    $('#notesRemoveGlossarySection').addEventListener('click', async () => {
       const cur = getActiveMaterial();
       if (!cur || !cur.organizedMd) return toast('当前没有已整理的笔记');
       const cleaned = stripGlossarySectionFromMarkdown(cur.organizedMd);
       cur.organizedMd = cleaned;
       saveMaterials(getMaterials());
-      renderMarkdown($('#notesOutput'), cleaned);
+      await renderMarkdown($('#notesOutput'), cleaned);
       toast('已从笔记正文中移除术语表段落');
     });
 
     $('#notesClearAll').addEventListener('click', () => {
-      if (!confirm('确定清空当前教材梳理输入与输出区吗？')) return;
+      if (!confirm('确定清空当前梳理输入与输出区吗？')) return;
       $('#notesChapterTitle').value = '';
+      $('#notesFileName').textContent = '未导入文件';
+      $('#notesFileInput').value = '';
       $('#notesInput').value = '';
-      $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
-      $('#notesExport').disabled = true;
+      $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里；全站任意位置选中文字均可直接向右侧 AI 助教提问。</p>';
+      $('#notesExportMd').disabled = true;
+      $('#notesExportPdf').disabled = true;
       $('#notesActions').style.display = 'none';
+      rebuildFloatingToc($('#notesOutput'));
+    });
+  }
+
+  /* ======================================================================
+     可收起悬浮目录（TOC）
+     ====================================================================== */
+  function rebuildFloatingToc(containerEl) {
+    const body = $('#floatingTocBody');
+    if (!body) return;
+    const headings = Array.from(containerEl.querySelectorAll('h1, h2, h3, h4'));
+    if (!headings.length) {
+      body.innerHTML = '<div class="toc-empty">暂无标题目录</div>';
+      return;
+    }
+    body.innerHTML = '';
+    headings.forEach((h, i) => {
+      if (!h.id) h.id = `sec_hd_${i}`;
+      const a = document.createElement('a');
+      a.href = `#${h.id}`;
+      a.className = `toc-link ${h.tagName === 'H3' || h.tagName === 'H4' ? 'lvl-3' : ''}`;
+      a.textContent = h.textContent.trim();
+      a.title = h.textContent.trim();
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      body.appendChild(a);
+    });
+  }
+
+  function initFloatingToc() {
+    const collapsed = store.get('floatingTocCollapsed', false);
+    if (collapsed) $('#floatingToc').classList.add('collapsed');
+
+    $('#toggleTocBtn').addEventListener('click', () => {
+      const toc = $('#floatingToc');
+      const next = !toc.classList.contains('collapsed');
+      toc.classList.toggle('collapsed', next);
+      store.set('floatingTocCollapsed', next);
+    });
+
+    $('#collapseTocBtn').addEventListener('click', () => {
+      $('#floatingToc').classList.add('collapsed');
+      store.set('floatingTocCollapsed', true);
     });
   }
 
@@ -604,46 +767,63 @@
       const type = $('#examType').value;
 
       const prompt =
-        `你是一位命题专家。下面是历年真题，请：\n` +
+        `你是一位严谨的命题专家。下面是历年真题，请：\n` +
         `1. 【出题规律分析】总结高频考点、题型分布、常见陷阱与命题趋势。\n` +
         `2. 【预测模拟题】据此出 ${count} 道${type === '综合' ? '题型综合搭配' : '「' + type + '」'}的预测模拟题，难度「${level}」。\n` +
-        `   每题给出题干；选择题给出选项。所有题目的【参考答案】与【解析】统一放到最后，避免边看题边看到答案。\n` +
+        `   每题给出题干；选择题给出选项。所有题目的【参考答案】与【解析】统一放到最后。\n` +
         `请用简体中文、Markdown 输出。\n\n历年真题：\n"""\n${src}\n"""`;
 
       const btn = $('#examRun'); btn.disabled = true; btn.textContent = '生成中…';
       try {
         await chatToElement($('#examOutput'), [
-          { role: 'system', content: '你是经验丰富的医学考试命题与辅导专家。' },
+          { role: 'system', content: '你是经验丰富的考试命题与辅导专家，回答精准克制。' },
           { role: 'user', content: prompt },
         ]);
-        $('#examExport').disabled = false;
+        $('#examExportMd').disabled = false;
+        $('#examExportPdf').disabled = false;
       } catch (err) {
-        $('#examOutput').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
+        $('#examOutput').innerHTML = `<p style="color:#d05a55">出错：${escapeHtml(err.message)}</p>`;
       } finally {
         btn.disabled = false; btn.textContent = '分析并生成模拟题';
       }
     });
 
-    $('#examExport').addEventListener('click', () =>
-      exportPDF($('#examOutput'), '真题分析与模拟题'));
+    $('#examExportMd').addEventListener('click', () => {
+      const txt = $('#examOutput').innerText.trim();
+      if (!txt) return toast('没有可导出的内容');
+      downloadTextFile('真题分析与模拟题.md', txt, 'text/markdown;charset=utf-8');
+      toast('已导出 Markdown (.md)');
+    });
+
+    $('#examExportPdf').addEventListener('click', () =>
+      exportTextLayerPDF($('#examOutput'), '真题分析与模拟题'));
 
     $('#examClearAll').addEventListener('click', () => {
       if (!confirm('确定清空真题模拟的输入与输出吗？')) return;
       $('#examInput').value = '';
       $('#examOutput').innerHTML = '<p class="placeholder">出题规律分析与模拟题会显示在这里。</p>';
-      $('#examExport').disabled = true;
+      $('#examExportMd').disabled = true;
+      $('#examExportPdf').disabled = true;
     });
   }
 
   /* ======================================================================
-     全局右侧 AI 问答侧栏（可折叠、多会话记忆、自动带入当前教材、全站划词提问）
+     右侧全局 AI 问答侧栏（支持拖拽调宽、收起、多会话记忆、全站划词提问）
      ====================================================================== */
-  const QA_ENGINE_SYSTEM_PROMPT =
-    '你是一个严谨、清晰、高效率的医学学习与研究助手。\n' +
-    '1. 直接回答：不要输出“好的”“没问题”“以下是回答”等客套前缀，直接切入核心内容。\n' +
-    '2. 忠于材料：优先依据用户提供的参考材料与引用片段作答；材料中未提及的事实不要捏造，如需补充医学常识或推理，请明确说明。\n' +
-    '3. 表达清晰：使用完整的段落组织论证，适度搭配加粗、列表或表格；涉及数学或科学符号时使用规范的 LaTeX（行内 `$...$`，行间 `$$...$$`）。\n' +
-    '4. 过滤噪音：忽略参考文本中明显的识别错字、无关页眉或杂乱符号，按真实语境理解。';
+  const QA_ENGINE_SYSTEM_PROMPT = `你是一位兼具深厚学科功底与高效学习方法论的 AI 助教。
+你的高效体现在：
+1. **专业整理与背诵方法**：擅长帮用户拆解复杂概念、建立对比框架、提炼记忆锚点与检索线索，同时控制篇幅，避免冗长啰嗦。
+2. **专业认知与严守边界**：优先依据当前参考材料与引用片段作答，明确区分“材料明确依据”与“补充学科常识/推理”；材料未提及的不编造，用户前提有误时直接指出并给出正确认知。
+3. **直接明了，不拖泥带水**：去掉“太棒了、这个问题问得很好、没问题我来帮你”等客套附和，直接给出清晰、准确、条理分明的知识阐释（适度使用段落、加粗、表格与规范 LaTeX）。
+
+【正反例对比】
+【❌ 错误示范】（空洞附和 + 泛泛而谈）
+太棒了！你问的这个问题非常经典！建议你多看几遍、多做题，慢慢就熟悉啦！
+
+【✅ 正确示范】（直接切入 + 专业拆解与记忆抓手）
+这两者的核心区别在于**作用机制**与**适用前提**：
+- **核心差异**：……（直接给出准确结论与依据）
+- **记忆方法**：……（给出可落地的对比或记忆抓手）`;
 
   let pendingSelectionQuote = '';
 
@@ -665,7 +845,7 @@
     const now = Date.now();
     const session = {
       id: 'chat_' + now + '_' + Math.random().toString(36).slice(2, 6),
-      title: title || (curMat ? `${curMat.title} · 对话` : `新对话 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`),
+      title: title || (curMat ? `${curMat.title.slice(0, 12)} · 对话` : `对话 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`),
       materialId: curMat ? curMat.id : '',
       messages: [],
       createdAt: now,
@@ -679,10 +859,8 @@
   }
 
   function ensureActiveChatSession() {
-    let list = getChatSessions();
-    if (!list.length) {
-      return createNewChatSession();
-    }
+    const list = getChatSessions();
+    if (!list.length) return createNewChatSession();
     const id = getActiveChatSessionId();
     const found = list.find((s) => s.id === id);
     if (!found) {
@@ -696,7 +874,7 @@
     const badge = $('#aiContextBadge');
     if (!badge) return;
     const mat = getActiveMaterial();
-    badge.textContent = mat ? `参考教材：${mat.title.slice(0, 18)}` : '未关联教材（通用问答）';
+    badge.textContent = mat ? `参考章节：${mat.title.slice(0, 18)}` : '未关联章节（通用问答）';
   }
 
   function renderChatSessionSelect() {
@@ -714,7 +892,7 @@
     });
   }
 
-  function renderChatMessages() {
+  async function renderChatMessages() {
     const box = $('#aiChatMessages');
     if (!box) return;
     const session = ensureActiveChatSession();
@@ -723,7 +901,7 @@
       box.innerHTML = '<p class="placeholder" style="font-size:13px;">在页面任意位置划选文字，或直接在下方输入问题开始交流。</p>';
       return;
     }
-    session.messages.forEach((m) => {
+    for (const m of session.messages) {
       const div = document.createElement('div');
       div.className = `ai-msg ${m.role}`;
       if (m.role === 'user') {
@@ -731,10 +909,10 @@
           (m.quote ? `<div class="ai-msg-quote">引用：${escapeHtml(m.quote.slice(0, 90))}${m.quote.length > 90 ? '…' : ''}</div>` : '') +
           `<div>${escapeHtml(m.content)}</div>`;
       } else {
-        renderMarkdown(div, m.content);
+        await renderMarkdown(div, m.content);
       }
       box.appendChild(div);
-    });
+    }
     box.scrollTop = box.scrollHeight;
   }
 
@@ -754,6 +932,7 @@
     const sidebar = $('#aiSidebar');
     if (sidebar.classList.contains('collapsed')) {
       sidebar.classList.remove('collapsed');
+      $('#workspaceShell').classList.remove('ai-collapsed');
       store.set('aiSidebarCollapsed', false);
     }
   }
@@ -765,7 +944,7 @@
     if (!ensureConfigured()) return;
 
     expandAISidebar();
-    const finalQuestion = question || '请详细解释这段选中的内容，并指出复习重点。';
+    const finalQuestion = question || '请清晰阐释这段选中的内容，并给出记忆/理解抓手。';
     const quote = pendingSelectionQuote;
 
     inputEl.value = '';
@@ -778,9 +957,8 @@
     session.messages.push({ role: 'user', content: finalQuestion, quote });
     saveChatSessions(getChatSessions());
     renderChatSessionSelect();
-    renderChatMessages();
+    await renderChatMessages();
 
-    // 渲染流式回复气泡
     const box = $('#aiChatMessages');
     const aiBubble = document.createElement('div');
     aiBubble.className = 'ai-msg assistant typing-cursor';
@@ -798,11 +976,10 @@
       });
       apiMessages.push({
         role: 'assistant',
-        content: '已阅读上述参考材料，请直接提问。',
+        content: '已载入当前章节参考材料，请直接提问。',
       });
     }
 
-    // 带入最近 8 条对话记忆
     const recent = session.messages.slice(-9, -1);
     recent.forEach((m) => {
       const contentWithQuote = m.quote ? `【引用片段】\n${m.quote}\n\n【问题】\n${m.content}` : m.content;
@@ -818,14 +995,14 @@
     sendBtn.disabled = true;
     try {
       const reply = await chat(apiMessages, {
-        temperature: 0.3,
+        temperature: 0.25,
         onToken: (_, full) => {
           aiBubble.textContent = full;
           box.scrollTop = box.scrollHeight;
         },
       });
       aiBubble.classList.remove('typing-cursor');
-      renderMarkdown(aiBubble, reply);
+      await renderMarkdown(aiBubble, reply);
       session.messages.push({ role: 'assistant', content: reply });
       saveChatSessions(getChatSessions());
       box.scrollTop = box.scrollHeight;
@@ -837,19 +1014,55 @@
     }
   }
 
+  function initAIResizeHandle() {
+    const handle = $('#aiResizeHandle');
+    const savedW = parseInt(store.get('aiSidebarWidth', 390), 10) || 390;
+    document.documentElement.style.setProperty('--ai-width', `${savedW}px`);
+
+    let dragging = false;
+    handle.addEventListener('mousedown', (e) => {
+      dragging = true;
+      handle.classList.add('dragging');
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const nextW = Math.min(680, Math.max(280, window.innerWidth - e.clientX));
+      document.documentElement.style.setProperty('--ai-width', `${nextW}px`);
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove('dragging');
+      document.body.style.userSelect = '';
+      const curW = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--ai-width'), 10) || 390;
+      store.set('aiSidebarWidth', curW);
+    });
+  }
+
   function initGlobalAISidebar() {
     const collapsed = store.get('aiSidebarCollapsed', false);
-    if (collapsed) $('#aiSidebar').classList.add('collapsed');
+    if (collapsed) {
+      $('#aiSidebar').classList.add('collapsed');
+      $('#workspaceShell').classList.add('ai-collapsed');
+    }
+
+    initAIResizeHandle();
 
     $('#toggleAiDrawerBtn').addEventListener('click', () => {
       const sidebar = $('#aiSidebar');
       const next = !sidebar.classList.contains('collapsed');
       sidebar.classList.toggle('collapsed', next);
+      $('#workspaceShell').classList.toggle('ai-collapsed', next);
       store.set('aiSidebarCollapsed', next);
     });
 
     $('#aiCollapseBtn').addEventListener('click', () => {
       $('#aiSidebar').classList.add('collapsed');
+      $('#workspaceShell').classList.add('ai-collapsed');
       store.set('aiSidebarCollapsed', true);
     });
 
@@ -891,7 +1104,7 @@
     initGlobalSelectionAsk();
   }
 
-  // 全站全局划词提问（任何位置选中文字均可直接向右侧 AI 助教提问）
+  // 全站全局划词提问
   function initGlobalSelectionAsk() {
     const askBtn = $('#selectionAskBtn');
     let lastSelected = '';
@@ -927,7 +1140,7 @@
   }
 
   /* ======================================================================
-     闪卡（艾宾浩斯比例 / 强制固定时间 + 独立复习聚焦 + 终止复习）
+     闪卡（艾宾浩斯比例 / 强制固定间隔 + 独立复习聚焦 + 导出 Anki）
      ====================================================================== */
   const EBBINGHAUS_RATIOS = [1, 3, 72, 144, 288, 576, 1008, 2160];
 
@@ -940,13 +1153,8 @@
     fixedKnowMin: 1440,
   };
 
-  function getReviewCfg() {
-    return { ...DEFAULT_REVIEW_CFG, ...store.get('reviewCfg', {}) };
-  }
-  function saveReviewCfg(cfg) {
-    store.set('reviewCfg', cfg);
-    updateReviewModeBadge();
-  }
+  function getReviewCfg() { return { ...DEFAULT_REVIEW_CFG, ...store.get('reviewCfg', {}) }; }
+  function saveReviewCfg(cfg) { store.set('reviewCfg', cfg); updateReviewModeBadge(); }
   function updateReviewModeBadge() {
     const cfg = getReviewCfg();
     const el = $('#reviewModeTag');
@@ -1014,7 +1222,8 @@
           addCards([{ front, back }]);
         });
     });
-    $('#cardsExport').addEventListener('click', exportCardsPDF);
+    $('#cardsExportAnki').addEventListener('click', exportCardsAnkiTxt);
+    $('#cardsExportPdf').addEventListener('click', () => exportTextLayerPDF($('#cardList'), '闪卡列表'));
     $('#cardsClearAll').addEventListener('click', () => {
       const showAll = $('#cardsShowAllMaterials').checked;
       const mat = getActiveMaterial();
@@ -1031,6 +1240,24 @@
       b.addEventListener('click', () => gradeCard(parseInt(b.dataset.grade, 10))));
   }
 
+  function exportCardsAnkiTxt() {
+    const cards = getVisibleCards();
+    if (!cards.length) return toast('没有可导出的闪卡');
+    const materials = getMaterials();
+    const matMap = new Map(materials.map((m) => [m.id, m.title]));
+    const cleanField = (s) => String(s || '').replace(/\t/g, ' ').replace(/\r?\n/g, '<br>').trim();
+
+    const lines = cards.map((c) => {
+      const rawTag = matMap.get(c.materialId) || '医学复习';
+      const safeTag = rawTag.replace(/\s+/g, '_').replace(/[^\w\u4e00-\u9fa5_-]/g, '');
+      return `${cleanField(c.front)}\t${cleanField(c.back)}\t${safeTag || '医学复习'}`;
+    });
+
+    const header = '#separator:tab\n#html:true\n#tags column:3\n';
+    downloadTextFile(`Anki闪卡导出_${new Date().toISOString().slice(0, 10)}.txt`, header + lines.join('\n'));
+    toast('已导出 Anki 兼容文件（导入 Anki 时选 Tab 分隔）');
+  }
+
   function openReviewConfigModal() {
     const cfg = getReviewCfg();
     openModal('闪卡复习时间设置', `
@@ -1045,7 +1272,7 @@
         <div class="modal-form-row">
           <label>初始/“忘记”基准间隔（分钟）</label>
           <input type="number" id="cfgBaseMinutes" min="1" value="${cfg.baseMinutes}" />
-          <small>例如填 10，则后续阶段按艾宾浩斯比例等比换算（10m → 30m → 12h → 1d → 2d → 4d → 7d → 15d）。</small>
+          <small>例如填 10，则后续阶段按艾宾浩斯比例自动换算（10m → 30m → 12h → 1d → 2d → 4d → 7d → 15d）。</small>
         </div>
         <div class="modal-form-row">
           <label>“模糊”相对倍率</label>
@@ -1111,7 +1338,8 @@
     const dueCount = visible.filter((c) => (c.due || 0) <= now).length;
     $('#cardsTotal').textContent = visible.length;
     $('#cardsDue').textContent = '待复习 ' + dueCount;
-    $('#cardsExport').disabled = visible.length === 0;
+    $('#cardsExportAnki').disabled = visible.length === 0;
+    $('#cardsExportPdf').disabled = visible.length === 0;
 
     const wrap = $('#cardList');
     if (isReviewing) {
@@ -1121,7 +1349,7 @@
     wrap.style.display = 'block';
 
     if (!visible.length) {
-      wrap.innerHTML = '<p class="placeholder">当前章节还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>';
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有闪卡。可在「教材/笔记梳理」里一键生成，或手动添加。</p>';
       return;
     }
     wrap.innerHTML = '';
@@ -1147,9 +1375,7 @@
     if (!visible.length) return toast('当前章节还没有闪卡');
     const now = Date.now();
     reviewQueue = visible.filter((c) => (c.due || 0) <= now);
-    if (!reviewQueue.length) {
-      reviewQueue = visible.slice();
-    }
+    if (!reviewQueue.length) reviewQueue = visible.slice();
     sessionTotalCount = reviewQueue.length;
     sessionReviewedCount = 0;
     isReviewing = true;
@@ -1233,9 +1459,9 @@
     toast('正在生成闪卡…');
     try {
       const txt = await chat([
-        { role: 'system', content: '你输出严格的 JSON，不要多余文字。' },
-        { role: 'user', content: '从下面医学内容里提炼 8-15 个关键知识点，做成问答式闪卡。只输出 JSON 数组，每项形如 {"front":"问题","back":"答案"}。\n\n"""\n' + src + '\n"""' },
-      ], { temperature: 0.3 });
+        { role: 'system', content: '你输出严格的 JSON，不要多余文字。严禁编造原文未提及的事实。' },
+        { role: 'user', content: '从下面内容里提炼 8-15 个关键知识点，做成问答式闪卡。只输出 JSON 数组，每项形如 {"front":"问题","back":"答案"}。\n\n"""\n' + src + '\n"""' },
+      ], { temperature: 0.25 });
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
         addCards(arr.filter((x) => x.front && x.back));
@@ -1245,19 +1471,8 @@
     } catch (err) { toast('生成失败：' + err.message); }
   }
 
-  function exportCardsPDF() {
-    const cards = getVisibleCards();
-    const wrap = document.createElement('div');
-    wrap.className = 'md';
-    let html = '<h1>闪卡列表</h1><table><thead><tr><th>正面</th><th>背面</th></tr></thead><tbody>';
-    cards.forEach((c) => { html += `<tr><td>${escapeHtml(c.front)}</td><td>${escapeHtml(c.back)}</td></tr>`; });
-    html += '</tbody></table>';
-    wrap.innerHTML = html;
-    exportPDF(wrap, '闪卡列表');
-  }
-
   /* ======================================================================
-     术语表（按当前章节匹配 + 导入后可选清除笔记中的术语段）
+     术语表（按当前章节匹配 + 导出 MD / 文字层 PDF）
      ====================================================================== */
   function getGlossary() { return store.get('glossary', []); }
   function saveGlossary(g) { store.set('glossary', g); refreshStorageHint(); }
@@ -1275,21 +1490,27 @@
     $('#glossarySearch').addEventListener('input', () => renderGlossary($('#glossarySearch').value.trim()));
     $('#glossaryShowAllMaterials').addEventListener('change', () => renderGlossary($('#glossarySearch').value.trim()));
     $('#glossaryAdd').addEventListener('click', () => {
-      openModal('添加术语', `<input id="mEn" placeholder="英文" />
-        <input id="mZh" placeholder="中文" />
+      openModal('添加术语', `<input id="mEn" placeholder="术语 / 英文" />
+        <input id="mZh" placeholder="中文释义" />
         <input id="mNote" placeholder="说明 / 记忆点（可选）" />`,
         () => {
           const en = $('#mEn').value.trim(), zh = $('#mZh').value.trim();
-          if (!en || !zh) return toast('英文和中文必填');
+          if (!en || !zh) return toast('术语和中文释义必填');
           addGlossary([{ en, zh, note: $('#mNote').value.trim() }]);
         });
     });
-    $('#glossaryExport').addEventListener('click', () => {
-      const wrap = document.createElement('div');
-      wrap.className = 'md';
-      wrap.innerHTML = '<h1>术语表</h1>' + $('#glossaryTableWrap').innerHTML.replace(/<button[^>]*>.*?<\/button>/g, '');
-      exportPDF(wrap, '术语表');
+    $('#glossaryExportMd').addEventListener('click', () => {
+      const rows = getVisibleGlossary();
+      if (!rows.length) return toast('没有可导出的术语');
+      let md = '# 术语表\n\n| 术语 / 英文 | 中文释义 | 说明 / 记忆点 |\n| :--- | :--- | :--- |\n';
+      rows.forEach((x) => {
+        md += `| ${String(x.en).replace(/\|/g, '\\|')} | ${String(x.zh).replace(/\|/g, '\\|')} | ${String(x.note || '').replace(/\|/g, '\\|')} |\n`;
+      });
+      downloadTextFile('术语表.md', md, 'text/markdown;charset=utf-8');
+      toast('已导出 Markdown (.md)');
     });
+    $('#glossaryExportPdf').addEventListener('click', () =>
+      exportTextLayerPDF($('#glossaryTableWrap'), '术语表'));
     $('#glossaryClearAll').addEventListener('click', () => {
       const showAll = $('#glossaryShowAllMaterials').checked;
       const mat = getActiveMaterial();
@@ -1328,16 +1549,17 @@
 
   function renderGlossary(filter = '') {
     const visible = getVisibleGlossary();
-    $('#glossaryExport').disabled = visible.length === 0;
+    $('#glossaryExportMd').disabled = visible.length === 0;
+    $('#glossaryExportPdf').disabled = visible.length === 0;
     const wrap = $('#glossaryTableWrap');
     const f = filter.toLowerCase();
     const rows = visible.filter((x) =>
-      !f || x.en.toLowerCase().includes(f) || x.zh.toLowerCase().includes(f));
+      !f || x.en.toLowerCase().includes(f) || x.zh.toLowerCase().includes(f) || (x.note || '').toLowerCase().includes(f));
     if (!visible.length) {
-      wrap.innerHTML = '<p class="placeholder">当前章节还没有术语。可在「教材梳理」提取后一键导入。</p>';
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有术语。可在「教材/笔记梳理」提取后一键导入。</p>';
       return;
     }
-    let html = '<table class="glossary-table"><thead><tr><th>英文</th><th>中文</th><th>说明 / 记忆点</th><th></th></tr></thead><tbody>';
+    let html = '<table class="glossary-table"><thead><tr><th>术语 / 英文</th><th>中文释义</th><th>说明 / 记忆点</th><th></th></tr></thead><tbody>';
     rows.forEach((x) => {
       html += `<tr><td>${escapeHtml(x.en)}</td><td>${escapeHtml(x.zh)}</td><td>${escapeHtml(x.note)}</td>
         <td><button class="del" data-en="${escapeAttr(x.en)}" data-mid="${escapeAttr(x.materialId || '')}">删</button></td></tr>`;
@@ -1351,7 +1573,7 @@
   }
 
   async function extractGlossaryFrom(src) {
-    if (!src) return toast('请先粘贴并整理教材内容');
+    if (!src) return toast('请先粘贴或生成内容');
     if (!ensureConfigured()) return;
     const btn = $('#notesToGlossary');
     const label = btn.textContent;
@@ -1359,12 +1581,12 @@
     btn.textContent = '提取中…';
     try {
       const txt = await chat([
-        { role: 'system', content: '你输出严格的 JSON，不要任何多余文字、不要代码块标记。' },
+        { role: 'system', content: '你输出严格的 JSON，不要任何多余文字或代码块标记。严禁编造原文未提及的内容。' },
         { role: 'user', content:
-          '从下面医学内容里提炼所有重要的英文 / 拉丁术语与缩写，做成术语对照。' +
-          '只输出一个 JSON 数组，每个元素形如 {"en":"英文或缩写","zh":"中文含义","note":"简短说明或记忆点"}。' +
-          '若确实没有任何英文术语，就输出 []。\n\n"""\n' + src + '\n"""' },
-      ], { temperature: 0.2 });
+          '从下面内容里提炼所有重要的专业术语、英文/拉丁名词或缩写，做成术语对照。' +
+          '只输出一个 JSON 数组，每个元素形如 {"en":"术语或英文","zh":"中文含义","note":"简短说明或记忆点"}。' +
+          '若确实没有，输出 []。\n\n"""\n' + src + '\n"""' },
+      ], { temperature: 0.15 });
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
         addGlossary(arr.filter((x) => x && x.en));
@@ -1373,12 +1595,12 @@
           if (cur && cur.organizedMd) {
             cur.organizedMd = stripGlossarySectionFromMarkdown(cur.organizedMd);
             saveMaterials(getMaterials());
-            renderMarkdown($('#notesOutput'), cur.organizedMd);
+            await renderMarkdown($('#notesOutput'), cur.organizedMd);
           }
         }
         switchToTab('glossary');
       } else {
-        toast('这段内容里没找到英文名词');
+        toast('这段内容里没找到可提取的术语');
       }
     } catch (err) {
       toast('提取失败：' + err.message);
@@ -1389,38 +1611,27 @@
   }
 
   /* ======================================================================
-     PDF 导出（html2pdf）
+     导出工具：真文字层 PDF（原生打印，可搜索/可复制） & 文本下载
      ====================================================================== */
-  function exportPDF(sourceEl, filename) {
-    const clone = sourceEl.cloneNode(true);
-    clone.querySelectorAll('button').forEach((b) => b.remove());
-    const container = document.createElement('div');
-    container.style.padding = '24px';
-    container.style.fontFamily = 'PingFang SC, Microsoft YaHei, sans-serif';
-    container.style.color = '#1f2a37';
-    const title = document.createElement('h1');
-    title.textContent = filename;
-    title.style.color = '#135a91';
-    container.appendChild(title);
-    const date = document.createElement('p');
-    date.textContent = '导出时间：' + new Date().toLocaleString('zh-CN');
-    date.style.color = '#6b7a8d'; date.style.fontSize = '12px';
-    container.appendChild(date);
-    container.appendChild(clone);
+  function exportTextLayerPDF(sourceEl, docTitle) {
+    if (!sourceEl || !sourceEl.innerText.trim()) return toast('没有可导出的内容');
+    const prevTitle = document.title;
+    document.title = docTitle || '医学复习导出';
+    toast('已唤起打印/另存为 PDF（原生文字层，支持搜索与复制）');
+    setTimeout(() => {
+      window.print();
+      document.title = prevTitle;
+    }, 120);
+  }
 
-    const style = document.createElement('style');
-    style.textContent = 'table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:6px 10px}th{background:#e8f2fb}h1,h2,h3{color:#135a91}';
-    container.appendChild(style);
-
-    html2pdf().set({
-      margin: 12,
-      filename: filename + '.pdf',
-      image: { type: 'jpeg', quality: 0.95 },
-      html2canvas: { scale: 2, useCORS: true },
-      jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-      pagebreak: { mode: ['avoid-all', 'css', 'legacy'] },
-    }).from(container).save();
-    toast('正在生成 PDF…');
+  function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   /* ======================================================================
@@ -1431,6 +1642,7 @@
     $('#modalTitle').textContent = title;
     $('#modalBody').innerHTML = bodyHtml;
     modalOnOk = onOk;
+    $('#modalOk').style.display = onOk ? 'inline-block' : 'none';
     $('#modalMask').style.display = 'flex';
   }
   function closeModal() { $('#modalMask').style.display = 'none'; modalOnOk = null; }
@@ -1454,16 +1666,18 @@
   initExam();
   initCards();
   initGlossary();
+  initFloatingToc();
   initGlobalAISidebar();
   renderMaterialSelect();
+
   const initialMat = getActiveMaterial();
   if (initialMat) {
     $('#notesChapterTitle').value = initialMat.title || '';
-    $('#notesSourceType').value = initialMat.sourceType || 'textbook';
     $('#notesInput').value = initialMat.rawInput || '';
     if (initialMat.organizedMd) {
       renderMarkdown($('#notesOutput'), initialMat.organizedMd);
-      $('#notesExport').disabled = false;
+      $('#notesExportMd').disabled = false;
+      $('#notesExportPdf').disabled = false;
       $('#notesActions').style.display = 'flex';
     }
   }
