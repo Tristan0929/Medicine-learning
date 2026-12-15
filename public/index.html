@@ -27,6 +27,18 @@
   <main class="content">
 
     <!-- ===================== 教材梳理 ===================== -->
+    <div class="card-surface" style="margin-bottom:16px;padding:12px 16px;">
+      <div class="toolbar" style="margin:0;">
+        <span style="font-size:13px;font-weight:600;">当前教材：</span>
+        <select id="activeMaterialSelect" style="min-width:180px;"></select>
+        <button class="btn ghost" id="openMemoryModal">回看记忆</button>
+        <button class="btn ghost" id="exportAllMemoryBtn">导出记忆备份</button>
+      </div>
+      <small id="storageQuotaHint" style="display:block;margin-top:6px;color:#6b7280;font-size:12px;">
+        本机存储估算中……
+      </small>
+    </div>
+    
     <section class="panel active" id="tab-notes">
       <div class="panel-head">
         <h2>教材梳理</h2>
@@ -40,6 +52,7 @@
         </label>
         <button class="btn primary" id="notesRun">生成笔记</button>
         <button class="btn" id="notesExport" disabled>导出 PDF</button>
+        <button class="btn ghost" id="notesClearAll">全部清空</button>
       </div>
       <div class="output card-surface" id="notesOutput">
         <p class="placeholder">生成的笔记会显示在这里。</p>
@@ -103,6 +116,7 @@
         <button class="btn primary" id="qaFormat">排版整理</button>
         <button class="btn ghost" id="qaSyncFromNotes">重新同步教材梳理</button>
         <button class="btn" id="qaExport" disabled>导出 PDF</button>
+        <button class="btn ghost" id="qaClearAll">全部清空</button>
       </div>
       <div class="output card-surface selectable" id="qaContent">
         <p class="placeholder">整理后的内容会显示在这里，选中文字会弹出提问按钮。</p>
@@ -129,6 +143,7 @@
         <button class="btn ghost" id="cardsAdd">手动添加</button>
         <button class="btn ghost" id="cardsIntervalCfg">复习时间设置</button>
         <button class="btn" id="cardsExport" disabled>导出 PDF</button>
+        <button class="btn ghost" id="cardsClearAll">全部清空</button>
       </div>
 
       <!-- 独立复习视图（开始复习时显示，隐藏下方条目列表） -->
@@ -172,6 +187,7 @@
         <input type="text" id="glossarySearch" class="ask-input" placeholder="搜索英文 / 中文……" />
         <button class="btn ghost" id="glossaryAdd">手动添加</button>
         <button class="btn" id="glossaryExport" disabled>导出 PDF</button>
+        <button class="btn ghost" id="glossaryClearAll">全部清空</button>
       </div>
       <div class="output card-surface" id="glossaryTableWrap">
         <p class="placeholder">还没有术语。可在「教材梳理」勾选英文分析后一键导入。</p>
