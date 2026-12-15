@@ -1,12 +1,14 @@
 /* ==========================================================================
    医学复习助手 —— 前端主逻辑
-   所有用户数据（服务商配置、Key、记忆、闪卡、术语、对话、复习设置）均存于本机 localStorage。
+   - 保留原版高质量教材梳理风格 + 仅在文末附带全篇思维导图总结（mermaid mindmap）
+   - AI 助教完整保留“一问一答”历史记录，支持可调宽/收起与全站划词提问
+   - 支持多种导出形式（手写栏比例/方向/底纹 + 原生文字层 PDF + MD + Anki）
+   - 支持导入 .md / .txt / .docx / .pdf，并检测无文字层的图片型 PDF
    ========================================================================== */
 
 (() => {
   'use strict';
 
-  // ------------------ 通用工具 ------------------
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
@@ -525,7 +527,7 @@
   }
 
   /* ======================================================================
-     教材梳理（回到最初风格 + 仅在结尾附带全篇思维导图总结 + .md/.txt/.docx/.pdf 导入）
+     教材梳理（恢复最初风格 + 仅在结尾附带全篇思维导图总结 + .md/.txt/.docx/.pdf 导入）
      ====================================================================== */
   function stripGlossarySectionFromMarkdown(md) {
     if (!md) return '';
@@ -606,7 +608,6 @@
       const withEn = $('#notesEnglish').checked;
       const customTitle = $('#notesChapterTitle')?.value.trim() || '';
 
-      // 保持最初的梳理风格与结构，仅在最后附带一个全篇总结思维导图，不干扰原有梳理过程
       const sys = '你是一位资深医学教师，擅长帮学生梳理重点、辅助记忆。请用简体中文、Markdown 格式输出，结构清晰。';
       let prompt =
         '请阅读下面的医学教材内容，帮我做复习笔记，包含：\n' +
@@ -664,13 +665,12 @@
       toast('已导出 Markdown (.md)');
     });
 
-    $('#notesExportPdf')?.addEventListener('click', () => {
-      const title = $('#notesChapterTitle')?.value.trim() || '教材复习笔记';
-      exportTextLayerPDF($('#notesOutput'), title);
-    });
-
-    $('#notesExport')?.addEventListener('click', () =>
-      exportTextLayerPDF($('#notesOutput'), '教材复习笔记'));
+    const openNotesPdfModal = () => {
+      const title = $('#notesChapterTitle')?.value.trim() || getActiveMaterial()?.title || '教材复习笔记';
+      openExportStyleModal($('#notesOutput'), title);
+    };
+    $('#notesExportPdf')?.addEventListener('click', openNotesPdfModal);
+    $('#notesExport')?.addEventListener('click', openNotesPdfModal);
 
     $('#notesToCards').addEventListener('click', () => {
       const cur = getActiveMaterial();
@@ -869,11 +869,9 @@
       toast('已导出 Markdown (.md)');
     });
 
-    $('#examExportPdf')?.addEventListener('click', () =>
-      exportTextLayerPDF($('#examOutput'), '真题分析与模拟题'));
-
-    $('#examExport')?.addEventListener('click', () =>
-      exportTextLayerPDF($('#examOutput'), '真题分析与模拟题'));
+    const openExamPdfModal = () => openExportStyleModal($('#examOutput'), '真题分析与模拟题');
+    $('#examExportPdf')?.addEventListener('click', openExamPdfModal);
+    $('#examExport')?.addEventListener('click', openExamPdfModal);
 
     $('#examClearAll')?.addEventListener('click', () => {
       if (!confirm('确定清空真题模拟的输入与输出吗？')) return;
@@ -886,7 +884,7 @@
   }
 
   /* ======================================================================
-     右侧全局 AI 助教侧栏（专业整理背诵方法 + 直接明了阐释 + 可调宽/收起 + 划词提问）
+     右侧全局 AI 助教侧栏（完整保留“一问一答”记录 + 可调宽/收起 + 划词提问）
      ====================================================================== */
   const QA_ENGINE_SYSTEM_PROMPT = `你是一位兼具深厚学科功底与高效学习方法论的 AI 助教。
 你的高效体现在：
@@ -961,13 +959,14 @@
     });
   }
 
+  // 完整渲染“一问一答”对话历史，始终保留用户的问题与 AI 的回答
   async function renderChatMessages() {
     const box = $('#aiChatMessages');
     if (!box) return;
     const session = ensureActiveChatSession();
     box.innerHTML = '';
     if (!session.messages.length) {
-      box.innerHTML = '<p class="placeholder" style="font-size:13px;">在页面任意位置划选文字，或直接在下方输入问题开始交流。</p>';
+      box.innerHTML = '<p class="placeholder" style="font-size:13px;">在页面任意位置划选文字，或直接在下方输入问题开始一问一答。</p>';
       return;
     }
     for (const m of session.messages) {
@@ -975,10 +974,17 @@
       div.className = `ai-msg ${m.role}`;
       if (m.role === 'user') {
         div.innerHTML =
+          `<div style="font-size:11px;opacity:.75;margin-bottom:2px;">你的提问：</div>` +
           (m.quote ? `<div class="ai-msg-quote">引用：${escapeHtml(m.quote.slice(0, 90))}${m.quote.length > 90 ? '…' : ''}</div>` : '') +
           `<div>${escapeHtml(m.content)}</div>`;
       } else {
-        await renderMarkdown(div, m.content);
+        const header = document.createElement('div');
+        header.style.cssText = 'font-size:11px;color:#6b7a8d;margin-bottom:4px;';
+        header.textContent = 'AI 回答：';
+        const body = document.createElement('div');
+        await renderMarkdown(body, m.content);
+        div.appendChild(header);
+        div.appendChild(body);
       }
       box.appendChild(div);
     }
@@ -1019,6 +1025,7 @@
     inputEl.value = '';
     setSidebarQuote('');
 
+    // 1. 先保存并渲染“你的提问”（一问一答中的“问”永久保留）
     const session = ensureActiveChatSession();
     if (!session.messages.length) {
       session.title = finalQuestion.slice(0, 22);
@@ -1028,9 +1035,17 @@
     renderChatSessionSelect();
     await renderChatMessages();
 
+    // 2. 在提问气泡正下方创建“AI 回答”气泡并流式写入
     const box = $('#aiChatMessages');
     const aiBubble = document.createElement('div');
-    aiBubble.className = 'ai-msg assistant typing-cursor';
+    aiBubble.className = 'ai-msg assistant';
+    const aiHeader = document.createElement('div');
+    aiHeader.style.cssText = 'font-size:11px;color:#6b7a8d;margin-bottom:4px;';
+    aiHeader.textContent = 'AI 回答：';
+    const aiBody = document.createElement('div');
+    aiBody.className = 'typing-cursor';
+    aiBubble.appendChild(aiHeader);
+    aiBubble.appendChild(aiBody);
     box.appendChild(aiBubble);
     box.scrollTop = box.scrollHeight;
 
@@ -1066,18 +1081,22 @@
       const reply = await chat(apiMessages, {
         temperature: 0.25,
         onToken: (_, full) => {
-          aiBubble.textContent = full;
+          aiBody.textContent = full;
           box.scrollTop = box.scrollHeight;
         },
       });
-      aiBubble.classList.remove('typing-cursor');
-      await renderMarkdown(aiBubble, reply);
-      session.messages.push({ role: 'assistant', content: reply });
-      saveChatSessions(getChatSessions());
+      aiBody.classList.remove('typing-cursor');
+      await renderMarkdown(aiBody, reply);
+
+      // 3. 将完整的“答”存入同一会话，形成成对的“问 + 答”
+      const latestSessions = getChatSessions();
+      const targetSession = latestSessions.find((s) => s.id === session.id) || session;
+      targetSession.messages.push({ role: 'assistant', content: reply });
+      saveChatSessions(latestSessions);
       box.scrollTop = box.scrollHeight;
     } catch (err) {
-      aiBubble.classList.remove('typing-cursor');
-      aiBubble.innerHTML = `<span style="color:#d05a55">出错：${escapeHtml(err.message)}</span>`;
+      aiBody.classList.remove('typing-cursor');
+      aiBody.innerHTML = `<span style="color:#d05a55">出错：${escapeHtml(err.message)}</span>`;
     } finally {
       sendBtn.disabled = false;
     }
@@ -1289,8 +1308,10 @@
         });
     });
     $('#cardsExportAnki')?.addEventListener('click', exportCardsAnkiTxt);
-    $('#cardsExportPdf')?.addEventListener('click', () => exportTextLayerPDF($('#cardList'), '闪卡列表'));
-    $('#cardsExport')?.addEventListener('click', () => exportTextLayerPDF($('#cardList'), '闪卡列表'));
+    const openCardsPdfModal = () => openExportStyleModal($('#cardList'), '闪卡列表');
+    $('#cardsExportPdf')?.addEventListener('click', openCardsPdfModal);
+    $('#cardsExport')?.addEventListener('click', openCardsPdfModal);
+
     $('#cardsClearAll')?.addEventListener('click', () => {
       const showAll = $('#cardsShowAllMaterials')?.checked;
       const mat = getActiveMaterial();
@@ -1584,10 +1605,10 @@
       downloadTextFile('术语表.md', md, 'text/markdown;charset=utf-8');
       toast('已导出 Markdown (.md)');
     });
-    $('#glossaryExportPdf')?.addEventListener('click', () =>
-      exportTextLayerPDF($('#glossaryTableWrap'), '术语表'));
-    $('#glossaryExport')?.addEventListener('click', () =>
-      exportTextLayerPDF($('#glossaryTableWrap'), '术语表'));
+    const openGlossaryPdfModal = () => openExportStyleModal($('#glossaryTableWrap'), '术语表');
+    $('#glossaryExportPdf')?.addEventListener('click', openGlossaryPdfModal);
+    $('#glossaryExport')?.addEventListener('click', openGlossaryPdfModal);
+
     $('#glossaryClearAll')?.addEventListener('click', () => {
       const showAll = $('#glossaryShowAllMaterials')?.checked;
       const mat = getActiveMaterial();
@@ -1689,13 +1710,93 @@
   }
 
   /* ======================================================================
-     真文字层 PDF & 文本下载
+     多形式真文字层导出（手写栏比例/方向/底纹 + 原生打印文字层 PDF）
      ====================================================================== */
-  function exportTextLayerPDF(sourceEl, docTitle) {
+  function openExportStyleModal(sourceEl, docTitle) {
     if (!sourceEl || !sourceEl.innerText.trim()) return toast('没有可导出的内容');
+    openModal(
+      '选择导出排版形式（真文字层 PDF）',
+      `
+      <div class="modal-form-row">
+        <label>纸张方向与右侧手写栏形式</label>
+        <select id="expLayoutMode">
+          <option value="none">纯正文排版（无手写栏，适合电脑阅读/检索）</option>
+          <option value="portrait-73">竖版 7:3 康奈尔手写栏（适合边看边写笔记）</option>
+          <option value="landscape-6535">横版 6.5:3.5 手写栏（适合平板横屏记笔记）</option>
+        </select>
+      </div>
+      <div class="modal-form-row">
+        <label>手写栏底纹形式</label>
+        <select id="expPatternMode">
+          <option value="dots">浅色点阵</option>
+          <option value="lines">浅色横线</option>
+          <option value="blank">纯白留白</option>
+        </select>
+      </div>
+      <small style="color:#6b7a8d;display:block;">点击确定后将唤起浏览器打印，选择「另存为 PDF」即可生成可搜索、可复制的文字层 PDF。</small>
+      `,
+      () => {
+        const layout = $('#expLayoutMode')?.value || 'none';
+        const pattern = $('#expPatternMode')?.value || 'dots';
+        runTextLayerPrint(sourceEl, docTitle, layout, pattern);
+      }
+    );
+  }
+
+  function runTextLayerPrint(sourceEl, docTitle, layout, pattern) {
     const prevTitle = document.title;
     document.title = docTitle || '医学复习导出';
-    toast('已唤起打印/另存为 PDF（原生文字层，支持搜索与复制）');
+
+    let styleTag = document.getElementById('dynamic-export-print-style');
+    if (!styleTag) {
+      styleTag = document.createElement('style');
+      styleTag.id = 'dynamic-export-print-style';
+      document.head.appendChild(styleTag);
+    }
+
+    const isLandscape = layout === 'landscape-6535';
+    const hasMargin = layout !== 'none';
+    const marginWidth = layout === 'landscape-6535' ? '78mm' : '48mm';
+    const bgCss =
+      pattern === 'dots'
+        ? 'background-image: radial-gradient(#cbd5e1 0.8px, transparent 0.8px); background-size: 5mm 5mm;'
+        : pattern === 'lines'
+          ? 'background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 6.5mm, #e2e8f0 6.5mm, #e2e8f0 6.7mm);'
+          : 'background: #ffffff;';
+
+    styleTag.textContent = `
+      @media print {
+        @page {
+          size: A4 ${isLandscape ? 'landscape' : 'portrait'};
+          margin: 14mm;
+        }
+        .content {
+          padding-right: ${hasMargin ? `calc(${marginWidth} + 6mm)` : '0'} !important;
+        }
+        .export-handwrite-col {
+          display: ${hasMargin ? 'block' : 'none'} !important;
+          position: fixed;
+          top: 14mm;
+          right: 14mm;
+          bottom: 14mm;
+          width: ${marginWidth};
+          border-left: 1px dashed #cbd5e1;
+          padding-left: 3mm;
+          ${bgCss}
+        }
+      }
+    `;
+
+    let handwriteCol = document.getElementById('exportHandwriteCol');
+    if (!handwriteCol) {
+      handwriteCol = document.createElement('div');
+      handwriteCol.id = 'exportHandwriteCol';
+      handwriteCol.className = 'export-handwrite-col';
+      handwriteCol.innerHTML = '<div style="font-size:8pt;color:#94a3b8;">笔记 / 补充记录</div>';
+      document.body.appendChild(handwriteCol);
+    }
+
+    toast('正在准备真文字层 PDF 导出…');
     setTimeout(() => {
       window.print();
       document.title = prevTitle;
