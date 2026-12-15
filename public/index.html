@@ -14,14 +14,14 @@
       <span class="brand-name">医学复习助手</span>
     </div>
     <nav class="tabs">
-      <button class="tab active" data-tab="notes">教材/笔记梳理</button>
+      <button class="tab active" data-tab="notes">教材梳理</button>
       <button class="tab" data-tab="exam">真题模拟</button>
       <button class="tab" data-tab="cards">闪卡</button>
       <button class="tab" data-tab="glossary">术语表</button>
       <button class="tab" data-tab="settings">设置</button>
     </nav>
     <div class="topbar-right">
-      <button class="btn ghost small-btn" id="toggleTocBtn" title="显示/隐藏悬浮目录">📑 目录</button>
+      <button class="btn ghost small-btn" id="toggleTocBtn" title="显示/隐藏悬浮目录">📑 悬浮目录</button>
       <button class="btn ghost small-btn" id="toggleAiDrawerBtn" title="展开/收起右侧 AI 问答">💬 AI 助教</button>
       <div class="status-chip" id="modelChip" title="当前使用的模型">未配置</div>
     </div>
@@ -44,48 +44,44 @@
         </small>
       </div>
 
-      <!-- ===================== 教材 / 整理稿梳理 ===================== -->
+      <!-- ===================== 教材梳理 ===================== -->
       <section class="panel active" id="tab-notes">
-        <div class="panel-head">
-          <h2>教材 / 整理稿结构化梳理</h2>
-          <p class="hint">自动识别输入是「已整理的 Markdown/笔记」还是「原始逐字稿/零散文本」，以专业度为先、控制篇幅，配合思维导图、块状图、鱼骨图与表格辅助记忆。</p>
-        </div>
-
         <div class="notes-meta-row no-print">
-          <input type="text" id="notesChapterTitle" placeholder="自定义章节名称（可选，留空则由 AI 自动提炼）" />
+          <input type="text" id="notesChapterTitle" placeholder="自定义章节名称（可选，留空则自动提取）" />
           <div class="file-upload-group">
             <label class="btn ghost small-btn file-label">
-              导入 .md / .txt / .pdf
-              <input type="file" id="notesFileInput" accept=".md,.markdown,.txt,.pdf" style="display:none" />
+              导入 .md / .txt / .docx / .pdf
+              <input type="file" id="notesFileInput" accept=".md,.markdown,.txt,.docx,.pdf" style="display:none" />
             </label>
+            <button type="button" class="help-q-btn" id="importHelpBtn" title="查看导入与 PDF 文字层说明">?</button>
             <span id="notesFileName" class="file-name-tip">未导入文件</span>
           </div>
         </div>
 
-        <textarea id="notesInput" class="big-input no-print" placeholder="粘贴已整理的 Markdown / 复习笔记，或逐字稿/教材内容……"></textarea>
+        <textarea id="notesInput" class="big-input no-print" placeholder="在这里粘贴教材内容、整理稿或逐字稿……"></textarea>
 
         <div class="toolbar no-print">
           <label class="checkbox">
-            <input type="checkbox" id="notesEnglish" checked />
-            <span>提取英文/拉丁术语</span>
+            <input type="checkbox" id="notesEnglish" />
+            <span>附上英文名词归纳、提炼与分析</span>
           </label>
           <label class="checkbox">
             <input type="checkbox" id="notesStripGlossaryAfterImport" />
             <span>导入术语表后自动清除笔记中的术语段</span>
           </label>
-          <button class="btn primary" id="notesRun">生成结构化笔记</button>
+          <button class="btn primary" id="notesRun">生成笔记</button>
           <button class="btn" id="notesExportMd" disabled>导出 MD</button>
           <button class="btn" id="notesExportPdf" disabled>导出文字层 PDF</button>
           <button class="btn ghost" id="notesClearAll">全部清空</button>
         </div>
 
-        <div class="output card-surface selectable" id="notesOutput">
+        <div class="output card-surface selectable notes-hero-output" id="notesOutput">
           <p class="placeholder">生成的笔记会显示在这里；全站任意位置选中文字均可直接向右侧 AI 助教提问。</p>
         </div>
 
         <div class="toolbar no-print" id="notesActions" style="display:none">
-          <button class="btn ghost" id="notesToCards">把核心要点做成闪卡</button>
-          <button class="btn ghost" id="notesToGlossary">把术语加入术语表</button>
+          <button class="btn ghost" id="notesToCards">生成闪卡（问答 + 名词解释）</button>
+          <button class="btn ghost" id="notesToGlossary">把英文名词加入术语表</button>
           <button class="btn ghost" id="notesRemoveGlossarySection">清除笔记中的术语表段落</button>
         </div>
       </section>
@@ -137,7 +133,7 @@
       <section class="panel" id="tab-cards">
         <div class="panel-head">
           <h2>智能闪卡</h2>
-          <p class="hint">按当前章节记忆匹配；支持艾宾浩斯比例或强制固定间隔，支持导出 Anki 兼容文本。</p>
+          <p class="hint">包含问答闪卡与考试常考「名词解释」闪卡；按当前章节匹配，支持艾宾浩斯比例或强制固定间隔。</p>
         </div>
         <div class="toolbar no-print" id="cardsTopBar">
           <span class="pill" id="cardsDue">待复习 0</span>
@@ -180,7 +176,7 @@
         </div>
 
         <div class="card-list card-surface selectable" id="cardList">
-          <p class="placeholder">当前章节还没有闪卡。可在「教材/笔记梳理」里一键生成，或手动添加。</p>
+          <p class="placeholder">当前章节还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>
         </div>
       </section>
 
@@ -202,7 +198,7 @@
           <button class="btn ghost" id="glossaryClearAll">全部清空</button>
         </div>
         <div class="output card-surface selectable" id="glossaryTableWrap">
-          <p class="placeholder">当前章节还没有术语。可在「教材/笔记梳理」提取后一键导入。</p>
+          <p class="placeholder">当前章节还没有术语。可在「教材梳理」提取后一键导入。</p>
         </div>
       </section>
 
@@ -255,15 +251,16 @@
 
     </main>
 
-    <!-- 可收起悬浮目录（位于 AI 助教侧栏左侧） -->
+    <!-- 顶层可拖拽 + 可缩放 + 可收起悬浮目录 -->
     <aside class="floating-toc no-print" id="floatingToc">
-      <div class="floating-toc-head">
-        <span>📑 章节目录</span>
+      <div class="floating-toc-head" id="floatingTocDragHandle" title="按住拖动目录位置">
+        <span>📑 悬浮目录</span>
         <button type="button" class="btn ghost tiny-btn" id="collapseTocBtn" title="收起目录">—</button>
       </div>
       <div class="floating-toc-body" id="floatingTocBody">
         <div class="toc-empty">生成笔记后自动提取标题跳转</div>
       </div>
+      <div class="floating-toc-resize" id="floatingTocResizeHandle" title="拖拽调整目录大小"></div>
     </aside>
 
     <!-- 右侧全局 AI 问答侧栏（可折叠、可拖拽调宽、多会话记忆、全站划词提问） -->
@@ -325,6 +322,7 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="app.js"></script>
 </body>
