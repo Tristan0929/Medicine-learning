@@ -8,19 +8,20 @@
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" />
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar no-print">
     <div class="brand">
       <span class="logo">✚</span>
       <span class="brand-name">医学复习助手</span>
     </div>
     <nav class="tabs">
-      <button class="tab active" data-tab="notes">教材梳理</button>
+      <button class="tab active" data-tab="notes">教材/笔记梳理</button>
       <button class="tab" data-tab="exam">真题模拟</button>
       <button class="tab" data-tab="cards">闪卡</button>
       <button class="tab" data-tab="glossary">术语表</button>
       <button class="tab" data-tab="settings">设置</button>
     </nav>
     <div class="topbar-right">
+      <button class="btn ghost small-btn" id="toggleTocBtn" title="显示/隐藏悬浮目录">📑 目录</button>
       <button class="btn ghost small-btn" id="toggleAiDrawerBtn" title="展开/收起右侧 AI 问答">💬 AI 助教</button>
       <div class="status-chip" id="modelChip" title="当前使用的模型">未配置</div>
     </div>
@@ -28,10 +29,10 @@
 
   <div class="workspace-shell" id="workspaceShell">
     <!-- 左侧主学习区 -->
-    <main class="content">
+    <main class="content" id="mainContent">
 
-      <!-- 全局教材记忆与存储状态条 -->
-      <div class="card-surface memory-bar">
+      <!-- 全局章节记忆与存储状态条 -->
+      <div class="card-surface memory-bar no-print">
         <div class="toolbar" style="margin:0;">
           <span style="font-size:13px;font-weight:600;color:var(--blue-dark);">当前章节记忆：</span>
           <select id="activeMaterialSelect" style="min-width:190px;max-width:280px;"></select>
@@ -43,44 +44,48 @@
         </small>
       </div>
 
-      <!-- ===================== 教材梳理 ===================== -->
+      <!-- ===================== 教材 / 整理稿梳理 ===================== -->
       <section class="panel active" id="tab-notes">
         <div class="panel-head">
-          <h2>教材 / 逐字稿梳理</h2>
-          <p class="hint">贴入教材正文或课堂录音逐字稿，自动过滤口语废话与错字、提炼核心结构，并自动同步给右侧 AI 助教。</p>
+          <h2>教材 / 整理稿结构化梳理</h2>
+          <p class="hint">自动识别输入是「已整理的 Markdown/笔记」还是「原始逐字稿/零散文本」，以专业度为先、控制篇幅，配合思维导图、块状图、鱼骨图与表格辅助记忆。</p>
         </div>
 
-        <div class="notes-meta-row">
-          <input type="text" id="notesChapterTitle" placeholder="自定义章节名称（可选，留空则由 AI 自动提炼，避免记忆列表乱码）" />
-          <select id="notesSourceType" title="选择输入文本类型">
-            <option value="textbook" selected>文本类型：教材 / 讲义</option>
-            <option value="transcript">文本类型：课堂录音逐字稿（自动去口水词+修同音错字）</option>
-          </select>
+        <div class="notes-meta-row no-print">
+          <input type="text" id="notesChapterTitle" placeholder="自定义章节名称（可选，留空则由 AI 自动提炼）" />
+          <div class="file-upload-group">
+            <label class="btn ghost small-btn file-label">
+              导入 .md / .txt / .pdf
+              <input type="file" id="notesFileInput" accept=".md,.markdown,.txt,.pdf" style="display:none" />
+            </label>
+            <span id="notesFileName" class="file-name-tip">未导入文件</span>
+          </div>
         </div>
 
-        <textarea id="notesInput" class="big-input" placeholder="在这里粘贴教材内容或录音逐字稿……"></textarea>
+        <textarea id="notesInput" class="big-input no-print" placeholder="粘贴已整理的 Markdown / 复习笔记，或逐字稿/教材内容……"></textarea>
 
-        <div class="toolbar">
+        <div class="toolbar no-print">
           <label class="checkbox">
             <input type="checkbox" id="notesEnglish" checked />
-            <span>提取英文/拉丁术语归纳</span>
+            <span>提取英文/拉丁术语</span>
           </label>
           <label class="checkbox">
             <input type="checkbox" id="notesStripGlossaryAfterImport" />
-            <span>导入术语表后自动清除笔记中的术语段落</span>
+            <span>导入术语表后自动清除笔记中的术语段</span>
           </label>
-          <button class="btn primary" id="notesRun">生成笔记</button>
-          <button class="btn" id="notesExport" disabled>导出 PDF</button>
+          <button class="btn primary" id="notesRun">生成结构化笔记</button>
+          <button class="btn" id="notesExportMd" disabled>导出 MD</button>
+          <button class="btn" id="notesExportPdf" disabled>导出文字层 PDF</button>
           <button class="btn ghost" id="notesClearAll">全部清空</button>
         </div>
 
         <div class="output card-surface selectable" id="notesOutput">
-          <p class="placeholder">生成的笔记会显示在这里（全站任意位置选中文字均可直接向右侧 AI 助教提问）。</p>
+          <p class="placeholder">生成的笔记会显示在这里；全站任意位置选中文字均可直接向右侧 AI 助教提问。</p>
         </div>
 
-        <div class="toolbar" id="notesActions" style="display:none">
-          <button class="btn ghost" id="notesToCards">把要点做成闪卡</button>
-          <button class="btn ghost" id="notesToGlossary">把英文名词加入术语表</button>
+        <div class="toolbar no-print" id="notesActions" style="display:none">
+          <button class="btn ghost" id="notesToCards">把核心要点做成闪卡</button>
+          <button class="btn ghost" id="notesToGlossary">把术语加入术语表</button>
           <button class="btn ghost" id="notesRemoveGlossarySection">清除笔记中的术语表段落</button>
         </div>
       </section>
@@ -91,8 +96,8 @@
           <h2>真题模拟</h2>
           <p class="hint">贴入历年真题，AI 分析出题规律并生成预测模拟题。</p>
         </div>
-        <textarea id="examInput" class="big-input" placeholder="在这里粘贴历年真题（可含答案）……"></textarea>
-        <div class="toolbar">
+        <textarea id="examInput" class="big-input no-print" placeholder="在这里粘贴历年真题（可含答案）……"></textarea>
+        <div class="toolbar no-print">
           <label class="field">题量
             <select id="examCount">
               <option value="5">5 题</option>
@@ -119,7 +124,8 @@
             </select>
           </label>
           <button class="btn primary" id="examRun">分析并生成模拟题</button>
-          <button class="btn" id="examExport" disabled>导出 PDF</button>
+          <button class="btn" id="examExportMd" disabled>导出 MD</button>
+          <button class="btn" id="examExportPdf" disabled>导出文字层 PDF</button>
           <button class="btn ghost" id="examClearAll">全部清空</button>
         </div>
         <div class="output card-surface selectable" id="examOutput">
@@ -131,9 +137,9 @@
       <section class="panel" id="tab-cards">
         <div class="panel-head">
           <h2>智能闪卡</h2>
-          <p class="hint">按当前章节记忆匹配；支持艾宾浩斯比例或强制固定间隔，开始复习时自动隐藏下方列表。</p>
+          <p class="hint">按当前章节记忆匹配；支持艾宾浩斯比例或强制固定间隔，支持导出 Anki 兼容文本。</p>
         </div>
-        <div class="toolbar" id="cardsTopBar">
+        <div class="toolbar no-print" id="cardsTopBar">
           <span class="pill" id="cardsDue">待复习 0</span>
           <span class="pill">当前章节 <span id="cardsTotal">0</span></span>
           <label class="checkbox" style="font-size:12.5px;">
@@ -143,12 +149,13 @@
           <button class="btn primary" id="cardsStart">开始复习</button>
           <button class="btn ghost" id="cardsAdd">手动添加</button>
           <button class="btn ghost" id="cardsIntervalCfg">复习时间设置</button>
-          <button class="btn" id="cardsExport" disabled>导出 PDF</button>
+          <button class="btn" id="cardsExportAnki" disabled>导出 Anki (.txt)</button>
+          <button class="btn" id="cardsExportPdf" disabled>导出文字层 PDF</button>
           <button class="btn ghost" id="cardsClearAll">全部清空</button>
         </div>
 
         <!-- 独立复习聚焦区 -->
-        <div class="review-modal-box" id="reviewArea" style="display:none">
+        <div class="review-modal-box no-print" id="reviewArea" style="display:none">
           <div class="review-top-bar">
             <span class="review-progress" id="reviewProgress">进度 0 / 0</span>
             <span class="review-mode-tag" id="reviewModeTag">艾宾浩斯比例模式</span>
@@ -173,7 +180,7 @@
         </div>
 
         <div class="card-list card-surface selectable" id="cardList">
-          <p class="placeholder">还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>
+          <p class="placeholder">当前章节还没有闪卡。可在「教材/笔记梳理」里一键生成，或手动添加。</p>
         </div>
       </section>
 
@@ -181,20 +188,21 @@
       <section class="panel" id="tab-glossary">
         <div class="panel-head">
           <h2>术语表</h2>
-          <p class="hint">按当前章节匹配英文/拉丁专业名词，可搜索、可单独导出。</p>
+          <p class="hint">按当前章节匹配专业术语与中英对照，可搜索、导出 MD 或文字层 PDF。</p>
         </div>
-        <div class="toolbar">
-          <input type="text" id="glossarySearch" class="ask-input" placeholder="搜索英文 / 中文……" />
+        <div class="toolbar no-print">
+          <input type="text" id="glossarySearch" class="ask-input" placeholder="搜索英文 / 中文 / 释义……" />
           <label class="checkbox" style="font-size:12.5px;">
             <input type="checkbox" id="glossaryShowAllMaterials" />
             <span>显示全部章节术语</span>
           </label>
           <button class="btn ghost" id="glossaryAdd">手动添加</button>
-          <button class="btn" id="glossaryExport" disabled>导出 PDF</button>
+          <button class="btn" id="glossaryExportMd" disabled>导出 MD</button>
+          <button class="btn" id="glossaryExportPdf" disabled>导出文字层 PDF</button>
           <button class="btn ghost" id="glossaryClearAll">全部清空</button>
         </div>
         <div class="output card-surface selectable" id="glossaryTableWrap">
-          <p class="placeholder">还没有术语。可在「教材梳理」提取后一键导入。</p>
+          <p class="placeholder">当前章节还没有术语。可在「教材/笔记梳理」提取后一键导入。</p>
         </div>
       </section>
 
@@ -241,18 +249,30 @@
         </div>
 
         <div class="danger-zone">
-          <button class="btn ghost" id="clearAll">清空本机所有数据（Key / 记忆 / 闪卡 / 术语）</button>
+          <button class="btn ghost" id="clearAll">清空本机所有数据（Key / 记忆 / 闪卡 / 术语 / 对话）</button>
         </div>
       </section>
 
     </main>
 
-    <!-- 右侧全局 AI 问答侧栏（默认展开，可随时收起） -->
-    <aside class="ai-sidebar" id="aiSidebar">
+    <!-- 可收起悬浮目录（位于 AI 助教侧栏左侧） -->
+    <aside class="floating-toc no-print" id="floatingToc">
+      <div class="floating-toc-head">
+        <span>📑 章节目录</span>
+        <button type="button" class="btn ghost tiny-btn" id="collapseTocBtn" title="收起目录">—</button>
+      </div>
+      <div class="floating-toc-body" id="floatingTocBody">
+        <div class="toc-empty">生成笔记后自动提取标题跳转</div>
+      </div>
+    </aside>
+
+    <!-- 右侧全局 AI 问答侧栏（可折叠、可拖拽调宽、多会话记忆、全站划词提问） -->
+    <aside class="ai-sidebar no-print" id="aiSidebar">
+      <div class="ai-resize-handle" id="aiResizeHandle" title="向左/向右拖拽调节宽度"></div>
       <div class="ai-sidebar-head">
         <div>
           <div class="ai-sidebar-title">AI 助教问答</div>
-          <div class="ai-sidebar-sub" id="aiContextBadge">已关联当前梳理教材</div>
+          <div class="ai-sidebar-sub" id="aiContextBadge">已关联当前章节</div>
         </div>
         <div class="ai-sidebar-actions">
           <button class="btn ghost tiny-btn" id="aiNewChatBtn" title="开启新对话">＋ 新对话</button>
@@ -265,7 +285,7 @@
         <button class="btn ghost tiny-btn" id="aiDeleteSessionBtn" title="删除当前对话">删</button>
         <label class="checkbox" style="font-size:12px;margin-left:auto;">
           <input type="checkbox" id="aiUseMaterialCtx" checked />
-          <span>带入当前教材</span>
+          <span>带入当前章节</span>
         </label>
       </div>
 
@@ -287,10 +307,10 @@
   </div>
 
   <!-- 选中文字后的全局浮动提问按钮 -->
-  <button id="selectionAskBtn" class="selection-ask-btn" style="display:none">💬 问 AI 助教</button>
+  <button id="selectionAskBtn" class="selection-ask-btn no-print" style="display:none">💬 问 AI 助教</button>
 
   <!-- 简易弹窗 -->
-  <div class="modal-mask" id="modalMask" style="display:none">
+  <div class="modal-mask no-print" id="modalMask" style="display:none">
     <div class="modal">
       <h3 id="modalTitle">提示</h3>
       <div id="modalBody"></div>
@@ -301,10 +321,11 @@
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast no-print"></div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.1/mermaid.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
