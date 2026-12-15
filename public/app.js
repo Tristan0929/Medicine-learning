@@ -278,6 +278,7 @@
         $('#notesToGlossary').style.display = withEn ? 'inline-block' : 'none';
         // 自动顺承到 AI 问答，无需重新粘贴整理
         applyOrganizedTextToQA(md, false);
+        upsertCurrentMaterial({ title: src.slice(0, 24), rawInput: src, organizedMd: md });
       } catch (err) {
         $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
       } finally {
@@ -917,6 +918,225 @@
   }
   function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
 
+   // ------------------ 存储容量告知 & 记忆导出 ------------------
+  function estimateLocalStorageBytes() {
+    let chars = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || '';
+      const v = localStorage.getItem(k) || '';
+      chars += k.length + v.length;
+    }
+    return chars * 2; // UTF-16 近似字节数
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function refreshStorageHint() {
+    const el = $('#storageQuotaHint');
+    if (!el) return;
+    const used = estimateLocalStorageBytes();
+    const limit = 5 * 1024 * 1024; // 浏览器 localStorage 常见上限约 5MB
+    const pct = Math.min(100, ((used / limit) * 100).toFixed(1));
+    el.textContent = `浏览器 localStorage 已用 ${formatBytes(used)}（常见上限约 5MB，占 ${pct}%；约可存上百万字，建议定期点「导出记忆备份」防丢）`;
+  }
+
+  $('#exportAllMemoryBtn')?.addEventListener('click', () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      materials: store.get('materials', []),
+      activeMaterialId: store.get('activeMaterialId', ''),
+      cards: getCards(),
+      glossary: getGlossary(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `医学复习助手_记忆备份_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('已导出记忆备份 JSON');
+  });
+
+  // ------------------ 教材记忆（匹配闪卡/术语 + 回看记忆级联删除） ------------------
+  function getMaterials() { return store.get('materials', []); }
+  function saveMaterials(list) {
+    try {
+      store.set('materials', list);
+      refreshStorageHint();
+      return true;
+    } catch {
+      toast('浏览器存储已满！请先导出备份或删除部分历史教材记忆');
+      return false;
+    }
+  }
+
+  function getActiveMaterialId() { return store.get('activeMaterialId', ''); }
+  function setActiveMaterialId(id) { store.set('activeMaterialId', id || ''); }
+  function getActiveMaterial() {
+    const list = getMaterials();
+    const id = getActiveMaterialId();
+    return list.find((m) => m.id === id) || list[0] || null;
+  }
+
+  function renderMaterialSelect() {
+    const sel = $('#activeMaterialSelect');
+    if (!sel) return;
+    const list = getMaterials();
+    const cur = getActiveMaterial();
+    sel.innerHTML = '';
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '（暂无已保存教材）';
+      sel.appendChild(opt);
+      return;
+    }
+    list.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.title;
+      if (cur && cur.id === m.id) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function switchToMaterial(id) {
+    const list = getMaterials();
+    const target = list.find((m) => m.id === id);
+    if (!target) return;
+    setActiveMaterialId(target.id);
+    $('#notesInput').value = target.rawInput || '';
+    if (target.organizedMd) {
+      renderMarkdown($('#notesOutput'), target.organizedMd);
+      $('#notesExport').disabled = false;
+      $('#notesActions').style.display = 'flex';
+    }
+    applyOrganizedTextToQA(target.organizedMd || '', false);
+    renderMaterialSelect();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    toast(`已切换到教材：${target.title}`);
+  }
+
+  // 在「回看记忆」中删除某条教材时，同时删除该教材下所有部分的记忆
+  window.deleteMaterialCascade = function(materialId) {
+    const list = getMaterials();
+    const target = list.find((m) => m.id === materialId);
+    if (!target) return;
+    if (!confirm(`确定删除「${target.title}」吗？该教材关联的梳理内容、闪卡、术语将全部删除。`)) return;
+
+    saveMaterials(list.filter((m) => m.id !== materialId));
+    saveCards(getCards().filter((c) => c.materialId !== materialId));
+    saveGlossary(getGlossary().filter((g) => g.materialId !== materialId));
+
+    if (getActiveMaterialId() === materialId) {
+      const next = getMaterials()[0] || null;
+      setActiveMaterialId(next ? next.id : '');
+      $('#notesInput').value = next ? (next.rawInput || '') : '';
+      if (next && next.organizedMd) {
+        renderMarkdown($('#notesOutput'), next.organizedMd);
+        applyOrganizedTextToQA(next.organizedMd, false);
+      } else {
+        $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
+        $('#qaInput').value = '';
+        $('#qaContent').innerHTML = '<p class="placeholder">整理后的内容会显示在这里，选中文字会弹出提问按钮。</p>';
+      }
+    }
+
+    renderMaterialSelect();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    closeModal();
+    toast(`已删除「${target.title}」及全部关联记忆`);
+  };
+
+  window.selectMaterialFromModal = function(id) {
+    switchToMaterial(id);
+    closeModal();
+  };
+
+  $('#activeMaterialSelect')?.addEventListener('change', (e) => {
+    if (e.target.value) switchToMaterial(e.target.value);
+  });
+
+  $('#openMemoryModal')?.addEventListener('click', () => {
+    const list = getMaterials();
+    const cards = getCards();
+    const glossary = getGlossary();
+    if (!list.length) {
+      openModal('回看记忆', '<p style="color:#6b7a8d;">还没有保存的教材记忆。</p>', null);
+      return;
+    }
+    const html = list.map((m) => {
+      const cCnt = cards.filter((c) => c.materialId === m.id).length;
+      const gCnt = glossary.filter((g) => g.materialId === m.id).length;
+      return `
+        <div style="border:1px solid #dde6ef;border-radius:8px;padding:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div>
+            <div style="font-weight:600;">${escapeHtml(m.title)}</div>
+            <div style="font-size:12px;color:#6b7a8d;">闪卡 ${cCnt} 张 · 术语 ${gCnt} 条</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn ghost" onclick="selectMaterialFromModal('${m.id}')">调用</button>
+            <button class="btn ghost" style="color:#d05a55;" onclick="deleteMaterialCascade('${m.id}')">删除</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+    openModal('回看记忆（删除会同步清理闪卡与术语）', html, null);
+  });
+
+  // 教材生成笔记后自动写入教材记忆，并让新建闪卡/术语带上当前教材 ID
+  const _origNotesClick = $('#notesRun')?.onclick;
+  const _curMatId = () => getActiveMaterial()?.id || '';
+  const _origAddCards = addCards;
+  addCards = function(arr) {
+    const mid = _curMatId();
+    _origAddCards(arr.map((x) => ({ ...x, materialId: x.materialId || mid })));
+  };
+  const _origAddGlossary = addGlossary;
+  addGlossary = function(arr) {
+    const mid = _curMatId();
+    _origAddGlossary(arr.map((x) => ({ ...x, materialId: x.materialId || mid })));
+  };
+
+  // 各部分「全部清空」按钮
+  $('#notesClearAll')?.addEventListener('click', () => {
+    if (!confirm('确定清空当前教材梳理输入与输出吗？')) return;
+    $('#notesInput').value = '';
+    $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
+    $('#notesExport').disabled = true;
+    $('#notesActions').style.display = 'none';
+  });
+
+  $('#qaClearAll')?.addEventListener('click', () => {
+    if (!confirm('确定清空当前问答记录吗？')) return;
+    $('#qaLog').innerHTML = '';
+    toast('已清空问答记录');
+  });
+
+  $('#cardsClearAll')?.addEventListener('click', () => {
+    if (!confirm('确定清空全部闪卡吗？建议先导出备份。')) return;
+    saveCards([]);
+    renderCardList();
+    toast('已清空全部闪卡');
+  });
+
+  $('#glossaryClearAll')?.addEventListener('click', () => {
+    if (!confirm('确定清空全部术语吗？建议先导出备份。')) return;
+    saveGlossary([]);
+    renderGlossary();
+    toast('已清空全部术语');
+  });
+
+  renderMaterialSelect();
+  refreshStorageHint();
+   
   /* ======================================================================
      启动
      ====================================================================== */
