@@ -1,10 +1,9 @@
 /* ==========================================================================
    医学复习助手 —— 前端主逻辑
-   - 专业度为先 + 控制篇幅 + 自动判别输入类型（已整理笔记/MD vs 原始逐字稿/教材）
-   - 善用 Mermaid 思维导图 / 块状图 / 鱼骨图 / 表格辅助记忆，严禁脱离原文与虚构
-   - 真文字层 PDF（原生打印） + 导出 MD + 导出 Anki (.txt)
-   - 可收起悬浮目录 + 右侧可拖拽调宽/可收起 AI 助教 + 全站划词提问
-   - 章节记忆、闪卡、术语表、对话强绑定，删除记忆同步清理
+   - 恢复高质量原版教材梳理风格，仅在文末补充整篇笔记总结思维导图（mindmap）
+   - 支持导入 .md / .txt / .docx / .pdf，并检测无文字层的图片型 PDF
+   - 顶层悬浮目录（自由拖动位置 + 自由缩放大小 + 可收起，可与 AI 侧栏重叠）
+   - 闪卡支持「问答 + 名词解释」双方向提取、艾宾浩斯/固定间隔、导出 Anki (.txt)
    ========================================================================== */
 
 (() => {
@@ -38,7 +37,6 @@
     toast._t = setTimeout(() => t.classList.remove('show'), 2600);
   }
 
-  // 渲染 Markdown + Mermaid 图表 + 自动刷新悬浮目录
   async function renderMarkdown(el, text) {
     el.classList.add('md');
     const raw = text || '';
@@ -252,7 +250,7 @@
         .replace(/^【|】$/g, '')
         .replace(/[*`]/g, '')
         .trim();
-      if (cleaned && cleaned.length >= 2 && !/^(知识脉络|结构图解|对比|术语)/.test(cleaned)) {
+      if (cleaned && cleaned.length >= 2 && !/^(课程事项提醒|英文名词|全篇思维导图)/.test(cleaned)) {
         return cleaned.slice(0, 36);
       }
     }
@@ -345,7 +343,6 @@
     closeModal();
   };
 
-  // 回看记忆中删除某条时，严格同步删除该教材下的闪卡、术语表、对话记录
   window.deleteMaterialCascade = async function(materialId) {
     const list = getMaterials();
     const target = list.find((m) => m.id === materialId);
@@ -522,56 +519,38 @@
   }
 
   /* ======================================================================
-     教材 / 整理稿梳理（自动识别类型 + 专业度优先 + 篇幅克制 + 图表/表格辅助）
+     教材梳理（恢复原版高质量 Prompt + 末尾整篇总结思维导图 + .md/.txt/.docx/.pdf 导入）
      ====================================================================== */
-  const NOTES_SYSTEM_PROMPT = `你是一位严谨的学科助教与复习结构化专家。用户通常贴入“已经由逐字稿转化/整理好的内容”（多为 Markdown 或结构化文本），偶尔也会贴入原始逐字稿或教材/PDF提取文本。
+  const ORIGINAL_STYLE_SYSTEM_PROMPT = `你是一位专业的课程助教。你的任务是根据用户提供的课程录音文本或教材内容，生成用于学生自学和期末复习的详细笔记。
+1. 直接输出：不要包含任何"好的"、"没问题"、"以下是总结"等客套话，不要输出全局课程名称大标题（由系统自动生成），直接开始总结即可。
+2. 文本清洗：语言必须通顺、逻辑清晰，严格去除口语化表达、重复句和无意义的录音识别错误等。内容可能被识别成同音字，需要通过学术语境修复。
+3. 格式严格：
+   - 必须使用 Markdown 格式排版。
+   - 标题结构清晰与级别限制：只允许使用三级及后续级别的标题（即只能使用\`###\`、\`####\`或\`#####\`），禁止使用 \`#\` 和 \`##\`。用清晰的标题组织结构。
+   - 不得使用超过两级的缩进和超过两级嵌套的bullet point。
+   - 尽可能用完整的段落来组织老师的讲解，适量使用bullet point，不得过度使用bullet point。
+   - 合理使用加粗、列表、表格、分级标题、段首小标题等形式来组织信息，确保结构清晰。
+4. 公式规范：所有数学公式或科学变量必须使用规范的 LaTeX 语法（行内公式用 $...$，行间公式用 $$...$$）。LaTeX 公式中不要出现中文。
+5. 忠于原文与详略得当：总结必须有详有略，总体以详细风格为主，长度适宜或偏长，包含具体的推导细节、案例、文献或者核心概念，不要过度概括，也不要仅仅原文复述。禁止捏造内容中未提及的内容。
+6. 你需要格外注意内容中是否提及了作业、考试、签到、组队等关键事项，如果有的话，用三级标题【课程事项提醒】标注在开头。
+7. 在整篇笔记的最后，请附上一节 \`### 全篇思维导图总结\`，使用 \`\`\`mermaid mindmap 代码块对整篇笔记的核心脉络做一个总览图（节点内容严格基于笔记内容，不虚构）。
+8. 文风示例：以下是一个关于"梯度下降"的片段，展示了【错误的】和【正确的】两种总结风格，请严格模仿后者。
 
-【第一步：自动判别输入类型（不输出冗长废话）】
-- 若输入已是“整理好的笔记 / Markdown 稿”：保留原有专业知识骨架与核心细节，重点提升结构清晰度、段落辨识度，并补强**思维导图（Mermaid）**、**块状/流程或鱼骨图（Mermaid）**、**对比表格**与**记忆抓手**，避免简单重复原文。
-- 若输入是“原始逐字稿 / 零散教材文本”：先清理口语废话、断行错乱与明显识别错字，再按上述结构化方式提炼。
+【❌ 错误的风格】
+## 梯度下降
+**定义：**
+- 梯度下降是一种优化算法
+- 用于最小化损失函数
+**学习率：**
+- 决定步长
+- 太大会发散
 
-【核心准则：专业度第一 · 篇幅克制 · 严禁虚构】
-1. **专业度首位**：准确使用学科术语、机制、分期/分类、鉴别要点与数值；涉及公式使用规范 LaTeX（行内 \`$...$\`，行间 \`$$...$$\`）。
-2. **严禁脱离原文与虚构**：所有事实、结论、机制、病例与数据必须严格源自输入内容本身；输入未提及的内容绝不编造，不确定处如实说明。
-3. **控制篇幅，拒绝无意义长列表**：精炼表达，避免把所有句子都拆成冗长的 bullet list；优先用清晰段落、**对比表格**、**Mermaid 思维导图（\`mindmap\`）**、**块状/因果鱼骨图（\`flowchart LR\` 或 \`flowchart TD\`）**组织关系与记忆逻辑。
-4. **直接输出**：不要“好的/没问题/以下是为你整理的笔记”等客套前缀，直接开始输出。
+【✅ 正确示范】
+### 梯度下降
 
-【正反例对比】
-【❌ 错误示范】（无视已有结构瞎改 + 堆砌20条长短句 bullet + 编造原文没有的结论）
-### 要点汇总
-- 知识点1……（冗长复述）
-- 知识点2……（原文未提及的指南推荐）
-- 知识点3……
+梯度下降是最小化损失函数 $L(\\theta)$ 的核心优化算法。其基本思想是沿着损失函数对参数 $\\theta$ 的梯度的反方向迭代更新，每一步的更新公式为 $\\theta \\leftarrow \\theta - \\eta \\nabla_\\theta L(\\theta)$，其中 $\\eta$ 称为学习率，控制每次更新的步长大小。
 
-【✅ 正确示范】（专业精准 + 篇幅克制 + 思维导图/鱼骨图/表格辅助记忆 + 严守原文）
-### 核心知识梳理
-（紧扣输入内容的精炼阐释，段落分明）
-
-### 知识脉络思维导图
-\`\`\`mermaid
-mindmap
-  root((核心主题))
-    核心机制
-      关键要点A
-      关键要点B
-    鉴别与记忆
-      对比维度1
-      记忆锚点
-\`\`\`
-
-### 因果/机制鱼骨图与对比表
-\`\`\`mermaid
-flowchart LR
-  Factor1[诱因/条件1] --> Core[核心病理/原理]
-  Factor2[诱因/条件2] --> Core
-  Core --> Out1[表现/特征1]
-  Core --> Out2[表现/特征2]
-\`\`\`
-
-| 对比维度 | 要点 A | 要点 B |
-| :--- | :--- | :--- |
-| 核心特征 | ... | ... |
-| 记忆抓手 | ... | ... |`;
+**学习率的选取至关重要**：若 $\\eta$ 过大，参数更新幅度过猛，损失函数可能在最优点附近震荡甚至发散；若 $\\eta$ 过小，收敛速度极慢，训练成本大幅上升。实践中通常通过**学习率调度（learning rate schedule）**或**自适应方法（如 Adam）**来缓解这一问题。`;
 
   function stripGlossarySectionFromMarkdown(md) {
     if (!md) return '';
@@ -580,22 +559,51 @@ flowchart LR
 
   async function extractTextFromUploadedFile(file) {
     const name = (file.name || '').toLowerCase();
+
+    if (name.endsWith('.docx') && window.mammoth) {
+      const buf = await file.arrayBuffer();
+      const res = await window.mammoth.extractRawText({ arrayBuffer: buf });
+      const text = (res.value || '').trim();
+      if (!text) throw new Error('Word 文档中未提取到文本内容');
+      return text;
+    }
+
     if (name.endsWith('.pdf') && window.pdfjsLib) {
       const buf = await file.arrayBuffer();
       const pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
       const pages = [];
+      let totalChars = 0;
       for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
         const content = await page.getTextContent();
-        const text = content.items.map((it) => it.str).join(' ');
-        pages.push(text);
+        const pageText = content.items.map((it) => it.str).join(' ').trim();
+        totalChars += pageText.length;
+        pages.push(pageText);
       }
-      return pages.join('\n\n');
+      const joined = pages.join('\n\n').trim();
+      if (!joined || totalChars < 15) {
+        throw new Error('识别不到文字层：该 PDF 可能是扫描版或图片层 PDF。请先复制文本粘贴，或使用 OCR 工具识别后再导入。');
+      }
+      return joined;
     }
+
     return await file.text();
   }
 
   function initNotes() {
+    $('#importHelpBtn').addEventListener('click', () => {
+      openModal(
+        '文件导入与 PDF 文字层说明',
+        `<p style="font-size:13.5px;line-height:1.7;margin:0 0 8px;">
+          支持导入 <strong>.md</strong>、<strong>.txt</strong>、<strong>.docx（Word）</strong> 与含文字层的 <strong>.pdf</strong>。
+        </p>
+        <p style="font-size:13px;color:#6b7a8d;line-height:1.65;margin:0;">
+          ⚠️ <strong>请尽量提供纯文本或可复制文字层的文档</strong>：若上传的是扫描版 / 图片层 PDF，浏览器纯前端无法直接识别图像内文字，会提示“识别不到文字层（图片层 PDF）”，建议先复制文本或用 OCR 转为可检索文本后再导入。
+        </p>`,
+        null
+      );
+    });
+
     $('#notesFileInput').addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -605,11 +613,14 @@ flowchart LR
         const text = await extractTextFromUploadedFile(file);
         $('#notesInput').value = text.trim();
         if (!$('#notesChapterTitle').value.trim()) {
-          $('#notesChapterTitle').value = file.name.replace(/\.(pdf|md|markdown|txt)$/i, '');
+          $('#notesChapterTitle').value = file.name.replace(/\.(pdf|docx|md|markdown|txt)$/i, '');
         }
         toast('文件内容已载入');
       } catch (err) {
-        toast('读取文件失败：' + err.message);
+        $('#notesFileName').textContent = '导入失败';
+        openModal('文件导入提示', `<p style="color:#d05a55;font-size:13.5px;line-height:1.65;">${escapeHtml(err.message)}</p>`, null);
+      } finally {
+        e.target.value = '';
       }
     });
 
@@ -621,21 +632,27 @@ flowchart LR
       const withEn = $('#notesEnglish').checked;
       const customTitle = $('#notesChapterTitle').value.trim();
 
-      let userPrompt =
-        '请先自动判别下面输入文本属于“已整理的笔记/Markdown”还是“原始逐字稿/教材/零散文本”，再按专业度优先、篇幅克制、善用图表与表格的原则生成复习笔记：\n';
+      let prompt =
+        '请阅读下面的医学教材或课程内容，帮我做详细复习笔记：\n' +
+        '1. 【重点提炼】分层级列出核心知识点；如整段都重要就如实说明并保留全部要点。\n' +
+        '2. 【易混/易错点】提醒容易混淆或考点陷阱。\n' +
+        '3. 【记忆方法】针对难记的点，给出口诀、联想、对比表格等具体记忆技巧。\n';
       if (withEn) {
-        userPrompt +=
-          '同时在末尾附上一节 `### 专业术语表`，用 Markdown 表格列出核心术语/英文、中文释义与简明记忆点。\n';
+        prompt +=
+          '4. 【英文名词归纳与分析】在笔记最后单独一节，标题写作「## 英文名词」，' +
+          '用 Markdown 表格列出，表头为 |英文|中文|说明/记忆点|，覆盖文中出现的重要英文/拉丁术语、缩写。\n';
       }
-      userPrompt += '\n输入内容如下：\n"""\n' + src + '\n"""';
+      prompt +=
+        '5. 在整篇笔记结尾（或英文名词表之后），附上 `### 全篇思维导图总结`（使用 \`\`\`mermaid mindmap 代码块），总览全文核心结构。\n' +
+        '\n内容如下：\n"""\n' + src + '\n"""';
 
       const btn = $('#notesRun');
       btn.disabled = true;
-      btn.textContent = '梳理中…';
+      btn.textContent = '生成中…';
       try {
         const md = await chatToElement($('#notesOutput'), [
-          { role: 'system', content: NOTES_SYSTEM_PROMPT },
-          { role: 'user', content: userPrompt },
+          { role: 'system', content: ORIGINAL_STYLE_SYSTEM_PROMPT },
+          { role: 'user', content: prompt },
         ]);
         $('#notesExportMd').disabled = false;
         $('#notesExportPdf').disabled = false;
@@ -653,12 +670,12 @@ flowchart LR
         if (!customTitle) {
           $('#notesChapterTitle').value = savedMat.title;
         }
-        toast('已生成结构化笔记并关联当前章节');
+        toast('笔记已生成并保存至章节记忆');
       } catch (err) {
         $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${escapeHtml(err.message)}</p>`;
       } finally {
         btn.disabled = false;
-        btn.textContent = '生成结构化笔记';
+        btn.textContent = '生成笔记';
       }
     });
 
@@ -666,13 +683,13 @@ flowchart LR
       const cur = getActiveMaterial();
       const md = cur?.organizedMd || $('#notesOutput').innerText.trim();
       if (!md) return toast('没有可导出的内容');
-      const title = $('#notesChapterTitle').value.trim() || cur?.title || '复习笔记';
+      const title = $('#notesChapterTitle').value.trim() || cur?.title || '教材复习笔记';
       downloadTextFile(`${title}.md`, md, 'text/markdown;charset=utf-8');
       toast('已导出 Markdown (.md)');
     });
 
     $('#notesExportPdf').addEventListener('click', () => {
-      const title = $('#notesChapterTitle').value.trim() || '复习笔记';
+      const title = $('#notesChapterTitle').value.trim() || '教材复习笔记';
       exportTextLayerPDF($('#notesOutput'), title);
     });
 
@@ -697,7 +714,7 @@ flowchart LR
     });
 
     $('#notesClearAll').addEventListener('click', () => {
-      if (!confirm('确定清空当前梳理输入与输出区吗？')) return;
+      if (!confirm('确定清空当前教材梳理输入与输出区吗？')) return;
       $('#notesChapterTitle').value = '';
       $('#notesFileName').textContent = '未导入文件';
       $('#notesFileInput').value = '';
@@ -711,7 +728,7 @@ flowchart LR
   }
 
   /* ======================================================================
-     可收起悬浮目录（TOC）
+     顶层可拖拽 + 可缩放 + 可收起悬浮目录
      ====================================================================== */
   function rebuildFloatingToc(containerEl) {
     const body = $('#floatingTocBody');
@@ -738,19 +755,96 @@ flowchart LR
   }
 
   function initFloatingToc() {
-    const collapsed = store.get('floatingTocCollapsed', false);
-    if (collapsed) $('#floatingToc').classList.add('collapsed');
+    const toc = $('#floatingToc');
+    const dragHandle = $('#floatingTocDragHandle');
+    const resizeHandle = $('#floatingTocResizeHandle');
+
+    const savedState = store.get('floatingTocState', null);
+    if (savedState) {
+      if (typeof savedState.left === 'number') toc.style.left = savedState.left + 'px';
+      if (typeof savedState.top === 'number') toc.style.top = savedState.top + 'px';
+      if (typeof savedState.width === 'number') toc.style.width = savedState.width + 'px';
+      if (typeof savedState.height === 'number') toc.style.height = savedState.height + 'px';
+      if (savedState.collapsed) toc.classList.add('collapsed');
+    }
+
+    const persistTocState = () => {
+      const rect = toc.getBoundingClientRect();
+      store.set('floatingTocState', {
+        left: Math.round(rect.left),
+        top: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        collapsed: toc.classList.contains('collapsed'),
+      });
+    };
 
     $('#toggleTocBtn').addEventListener('click', () => {
-      const toc = $('#floatingToc');
       const next = !toc.classList.contains('collapsed');
       toc.classList.toggle('collapsed', next);
-      store.set('floatingTocCollapsed', next);
+      persistTocState();
     });
 
     $('#collapseTocBtn').addEventListener('click', () => {
-      $('#floatingToc').classList.add('collapsed');
-      store.set('floatingTocCollapsed', true);
+      toc.classList.add('collapsed');
+      persistTocState();
+    });
+
+    // 自由拖拽位置（可与任意区域甚至 AI 侧栏重叠）
+    let dragging = false;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    dragHandle.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
+      dragging = true;
+      const rect = toc.getBoundingClientRect();
+      offsetX = e.clientX - rect.left;
+      offsetY = e.clientY - rect.top;
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+
+    // 自由缩放宽高
+    let resizing = false;
+    let startX = 0;
+    let startY = 0;
+    let startW = 0;
+    let startH = 0;
+
+    resizeHandle.addEventListener('mousedown', (e) => {
+      resizing = true;
+      const rect = toc.getBoundingClientRect();
+      startX = e.clientX;
+      startY = e.clientY;
+      startW = rect.width;
+      startH = rect.height;
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (dragging) {
+        const nextLeft = Math.min(window.innerWidth - 90, Math.max(8, e.clientX - offsetX));
+        const nextTop = Math.min(window.innerHeight - 60, Math.max(8, e.clientY - offsetY));
+        toc.style.left = nextLeft + 'px';
+        toc.style.top = nextTop + 'px';
+      } else if (resizing) {
+        const nextW = Math.min(520, Math.max(170, startW + (e.clientX - startX)));
+        const nextH = Math.min(window.innerHeight * 0.85, Math.max(140, startH + (e.clientY - startY)));
+        toc.style.width = nextW + 'px';
+        toc.style.height = nextH + 'px';
+      }
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (dragging || resizing) {
+        dragging = false;
+        resizing = false;
+        document.body.style.userSelect = '';
+        persistTocState();
+      }
     });
   }
 
@@ -808,22 +902,13 @@ flowchart LR
   }
 
   /* ======================================================================
-     右侧全局 AI 问答侧栏（支持拖拽调宽、收起、多会话记忆、全站划词提问）
+     右侧全局 AI 问答侧栏
      ====================================================================== */
   const QA_ENGINE_SYSTEM_PROMPT = `你是一位兼具深厚学科功底与高效学习方法论的 AI 助教。
 你的高效体现在：
 1. **专业整理与背诵方法**：擅长帮用户拆解复杂概念、建立对比框架、提炼记忆锚点与检索线索，同时控制篇幅，避免冗长啰嗦。
 2. **专业认知与严守边界**：优先依据当前参考材料与引用片段作答，明确区分“材料明确依据”与“补充学科常识/推理”；材料未提及的不编造，用户前提有误时直接指出并给出正确认知。
-3. **直接明了，不拖泥带水**：去掉“太棒了、这个问题问得很好、没问题我来帮你”等客套附和，直接给出清晰、准确、条理分明的知识阐释（适度使用段落、加粗、表格与规范 LaTeX）。
-
-【正反例对比】
-【❌ 错误示范】（空洞附和 + 泛泛而谈）
-太棒了！你问的这个问题非常经典！建议你多看几遍、多做题，慢慢就熟悉啦！
-
-【✅ 正确示范】（直接切入 + 专业拆解与记忆抓手）
-这两者的核心区别在于**作用机制**与**适用前提**：
-- **核心差异**：……（直接给出准确结论与依据）
-- **记忆方法**：……（给出可落地的对比或记忆抓手）`;
+3. **直接明了，不拖泥带水**：去掉“太棒了、这个问题问得很好、没问题我来帮你”等客套附和，直接给出清晰、准确、条理分明的知识阐释。`;
 
   let pendingSelectionQuote = '';
 
@@ -932,7 +1017,6 @@ flowchart LR
     const sidebar = $('#aiSidebar');
     if (sidebar.classList.contains('collapsed')) {
       sidebar.classList.remove('collapsed');
-      $('#workspaceShell').classList.remove('ai-collapsed');
       store.set('aiSidebarCollapsed', false);
     }
   }
@@ -1045,10 +1129,7 @@ flowchart LR
 
   function initGlobalAISidebar() {
     const collapsed = store.get('aiSidebarCollapsed', false);
-    if (collapsed) {
-      $('#aiSidebar').classList.add('collapsed');
-      $('#workspaceShell').classList.add('ai-collapsed');
-    }
+    if (collapsed) $('#aiSidebar').classList.add('collapsed');
 
     initAIResizeHandle();
 
@@ -1056,13 +1137,11 @@ flowchart LR
       const sidebar = $('#aiSidebar');
       const next = !sidebar.classList.contains('collapsed');
       sidebar.classList.toggle('collapsed', next);
-      $('#workspaceShell').classList.toggle('ai-collapsed', next);
       store.set('aiSidebarCollapsed', next);
     });
 
     $('#aiCollapseBtn').addEventListener('click', () => {
       $('#aiSidebar').classList.add('collapsed');
-      $('#workspaceShell').classList.add('ai-collapsed');
       store.set('aiSidebarCollapsed', true);
     });
 
@@ -1104,7 +1183,6 @@ flowchart LR
     initGlobalSelectionAsk();
   }
 
-  // 全站全局划词提问
   function initGlobalSelectionAsk() {
     const askBtn = $('#selectionAskBtn');
     let lastSelected = '';
@@ -1140,7 +1218,7 @@ flowchart LR
   }
 
   /* ======================================================================
-     闪卡（艾宾浩斯比例 / 强制固定间隔 + 独立复习聚焦 + 导出 Anki）
+     闪卡（包含「问答」与「考试名词解释」双方向 + 艾宾浩斯/固定间隔 + 导出 Anki）
      ====================================================================== */
   const EBBINGHAUS_RATIOS = [1, 3, 72, 144, 288, 576, 1008, 2160];
 
@@ -1214,8 +1292,8 @@ flowchart LR
     $('#cardsStop').addEventListener('click', () => stopReview('已终止复习，当前进度已保存'));
     $('#cardsIntervalCfg').addEventListener('click', openReviewConfigModal);
     $('#cardsAdd').addEventListener('click', () => {
-      openModal('添加闪卡', `<textarea id="mFront" rows="2" placeholder="正面（问题 / 英文）"></textarea>
-        <textarea id="mBack" rows="2" placeholder="背面（答案 / 中文）"></textarea>`,
+      openModal('添加闪卡', `<textarea id="mFront" rows="2" placeholder="正面（问题 / 名词解释题干）"></textarea>
+        <textarea id="mBack" rows="2" placeholder="背面（答案 / 标准释义）"></textarea>`,
         () => {
           const front = $('#mFront').value.trim(), back = $('#mBack').value.trim();
           if (!front || !back) return toast('正反面都要填');
@@ -1349,7 +1427,7 @@ flowchart LR
     wrap.style.display = 'block';
 
     if (!visible.length) {
-      wrap.innerHTML = '<p class="placeholder">当前章节还没有闪卡。可在「教材/笔记梳理」里一键生成，或手动添加。</p>';
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>';
       return;
     }
     wrap.innerHTML = '';
@@ -1456,11 +1534,18 @@ flowchart LR
   async function generateCardsFrom(src) {
     if (!src) return toast('没有可用内容');
     if (!ensureConfigured()) return;
-    toast('正在生成闪卡…');
+    toast('正在生成闪卡（含问答与名词解释）…');
     try {
       const txt = await chat([
         { role: 'system', content: '你输出严格的 JSON，不要多余文字。严禁编造原文未提及的事实。' },
-        { role: 'user', content: '从下面内容里提炼 8-15 个关键知识点，做成问答式闪卡。只输出 JSON 数组，每项形如 {"front":"问题","back":"答案"}。\n\n"""\n' + src + '\n"""' },
+        {
+          role: 'user',
+          content:
+            '请从下面内容里提炼 10-16 张复习闪卡，包含两类：\n' +
+            '1) 关键知识点问答卡（正面为问题，背面为准确答案）；\n' +
+            '2) 考试常考「名词解释」闪卡（正面写明「【名词解释】XX」，背面给出规范定义/核心要点）。\n' +
+            '只输出 JSON 数组，每项形如 {"front":"正面","back":"背面"}。\n\n"""\n' + src + '\n"""',
+        },
       ], { temperature: 0.25 });
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
@@ -1490,19 +1575,19 @@ flowchart LR
     $('#glossarySearch').addEventListener('input', () => renderGlossary($('#glossarySearch').value.trim()));
     $('#glossaryShowAllMaterials').addEventListener('change', () => renderGlossary($('#glossarySearch').value.trim()));
     $('#glossaryAdd').addEventListener('click', () => {
-      openModal('添加术语', `<input id="mEn" placeholder="术语 / 英文" />
-        <input id="mZh" placeholder="中文释义" />
+      openModal('添加术语', `<input id="mEn" placeholder="英文" />
+        <input id="mZh" placeholder="中文" />
         <input id="mNote" placeholder="说明 / 记忆点（可选）" />`,
         () => {
           const en = $('#mEn').value.trim(), zh = $('#mZh').value.trim();
-          if (!en || !zh) return toast('术语和中文释义必填');
+          if (!en || !zh) return toast('英文和中文必填');
           addGlossary([{ en, zh, note: $('#mNote').value.trim() }]);
         });
     });
     $('#glossaryExportMd').addEventListener('click', () => {
       const rows = getVisibleGlossary();
       if (!rows.length) return toast('没有可导出的术语');
-      let md = '# 术语表\n\n| 术语 / 英文 | 中文释义 | 说明 / 记忆点 |\n| :--- | :--- | :--- |\n';
+      let md = '# 术语表\n\n| 英文 | 中文 | 说明 / 记忆点 |\n| :--- | :--- | :--- |\n';
       rows.forEach((x) => {
         md += `| ${String(x.en).replace(/\|/g, '\\|')} | ${String(x.zh).replace(/\|/g, '\\|')} | ${String(x.note || '').replace(/\|/g, '\\|')} |\n`;
       });
@@ -1556,10 +1641,10 @@ flowchart LR
     const rows = visible.filter((x) =>
       !f || x.en.toLowerCase().includes(f) || x.zh.toLowerCase().includes(f) || (x.note || '').toLowerCase().includes(f));
     if (!visible.length) {
-      wrap.innerHTML = '<p class="placeholder">当前章节还没有术语。可在「教材/笔记梳理」提取后一键导入。</p>';
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有术语。可在「教材梳理」勾选英文分析后一键导入。</p>';
       return;
     }
-    let html = '<table class="glossary-table"><thead><tr><th>术语 / 英文</th><th>中文释义</th><th>说明 / 记忆点</th><th></th></tr></thead><tbody>';
+    let html = '<table class="glossary-table"><thead><tr><th>英文</th><th>中文</th><th>说明 / 记忆点</th><th></th></tr></thead><tbody>';
     rows.forEach((x) => {
       html += `<tr><td>${escapeHtml(x.en)}</td><td>${escapeHtml(x.zh)}</td><td>${escapeHtml(x.note)}</td>
         <td><button class="del" data-en="${escapeAttr(x.en)}" data-mid="${escapeAttr(x.materialId || '')}">删</button></td></tr>`;
@@ -1573,7 +1658,7 @@ flowchart LR
   }
 
   async function extractGlossaryFrom(src) {
-    if (!src) return toast('请先粘贴或生成内容');
+    if (!src) return toast('请先粘贴内容');
     if (!ensureConfigured()) return;
     const btn = $('#notesToGlossary');
     const label = btn.textContent;
@@ -1581,12 +1666,12 @@ flowchart LR
     btn.textContent = '提取中…';
     try {
       const txt = await chat([
-        { role: 'system', content: '你输出严格的 JSON，不要任何多余文字或代码块标记。严禁编造原文未提及的内容。' },
+        { role: 'system', content: '你输出严格的 JSON，不要任何多余文字、不要代码块标记。' },
         { role: 'user', content:
-          '从下面内容里提炼所有重要的专业术语、英文/拉丁名词或缩写，做成术语对照。' +
-          '只输出一个 JSON 数组，每个元素形如 {"en":"术语或英文","zh":"中文含义","note":"简短说明或记忆点"}。' +
-          '若确实没有，输出 []。\n\n"""\n' + src + '\n"""' },
-      ], { temperature: 0.15 });
+          '从下面医学内容里提炼所有重要的英文 / 拉丁术语与缩写，做成术语对照。' +
+          '只输出一个 JSON 数组，每个元素形如 {"en":"英文或缩写","zh":"中文含义","note":"简短说明或记忆点"}。' +
+          '若确实没有任何英文术语，就输出 []。\n\n"""\n' + src + '\n"""' },
+      ], { temperature: 0.2 });
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
         addGlossary(arr.filter((x) => x && x.en));
@@ -1600,7 +1685,7 @@ flowchart LR
         }
         switchToTab('glossary');
       } else {
-        toast('这段内容里没找到可提取的术语');
+        toast('这段内容里没找到英文名词');
       }
     } catch (err) {
       toast('提取失败：' + err.message);
@@ -1611,7 +1696,7 @@ flowchart LR
   }
 
   /* ======================================================================
-     导出工具：真文字层 PDF（原生打印，可搜索/可复制） & 文本下载
+     真文字层 PDF & 文本下载
      ====================================================================== */
   function exportTextLayerPDF(sourceEl, docTitle) {
     if (!sourceEl || !sourceEl.innerText.trim()) return toast('没有可导出的内容');
