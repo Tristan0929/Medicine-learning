@@ -959,7 +959,9 @@
     });
   }
 
-  // 完整渲染“一问一答”对话历史，始终保留用户的问题与 AI 的回答
+  // 完整渲染“一问一答”对话历史：
+  // - 有引用时：“里面是我引用的内容”---这里是我的提问
+  // - 无引用时：直接显示提问
   async function renderChatMessages() {
     const box = $('#aiChatMessages');
     if (!box) return;
@@ -969,14 +971,27 @@
       box.innerHTML = '<p class="placeholder" style="font-size:13px;">在页面任意位置划选文字，或直接在下方输入问题开始一问一答。</p>';
       return;
     }
+
     for (const m of session.messages) {
       const div = document.createElement('div');
       div.className = `ai-msg ${m.role}`;
       if (m.role === 'user') {
-        div.innerHTML =
-          `<div style="font-size:11px;opacity:.75;margin-bottom:2px;">你的提问：</div>` +
-          (m.quote ? `<div class="ai-msg-quote">引用：${escapeHtml(m.quote.slice(0, 90))}${m.quote.length > 90 ? '…' : ''}</div>` : '') +
-          `<div>${escapeHtml(m.content)}</div>`;
+        const qText = String(m.content || '').trim();
+        const quoteText = String(m.quote || '').trim();
+        const formattedUser = quoteText
+          ? `“${quoteText}”---${qText}`
+          : qText;
+
+        const qLabel = document.createElement('div');
+        qLabel.style.cssText = 'font-size:11px;opacity:.75;margin-bottom:3px;';
+        qLabel.textContent = '提问：';
+
+        const qBody = document.createElement('div');
+        qBody.style.whiteSpace = 'pre-wrap';
+        qBody.textContent = formattedUser;
+
+        div.appendChild(qLabel);
+        div.appendChild(qBody);
       } else {
         const header = document.createElement('div');
         header.style.cssText = 'font-size:11px;color:#6b7a8d;margin-bottom:4px;';
@@ -991,17 +1006,93 @@
     box.scrollTop = box.scrollHeight;
   }
 
-  function setSidebarQuote(text) {
-    pendingSelectionQuote = (text || '').trim();
-    const box = $('#aiSelectedQuote');
-    if (!box) return;
-    if (!pendingSelectionQuote) {
-      box.style.display = 'none';
-      $('#aiQuoteText').textContent = '';
-      return;
+  async function sendSidebarMessage(customQuestion) {
+    const inputEl = $('#aiSidebarInput');
+    const question = (typeof customQuestion === 'string' ? customQuestion : inputEl.value).trim();
+    if (!question && !pendingSelectionQuote) return toast('请输入问题');
+    if (!ensureConfigured()) return;
+
+    expandAISidebar();
+    const finalQuestion = question || '请直接阐释这段选中的内容，并给出记忆/背诵抓手。';
+    const quote = pendingSelectionQuote;
+
+    inputEl.value = '';
+    setSidebarQuote('');
+
+    // 1. 保存并渲染你的提问（保留完整引用与问题）
+    const session = ensureActiveChatSession();
+    if (!session.messages.length) {
+      session.title = finalQuestion.slice(0, 22);
     }
-    $('#aiQuoteText').textContent = pendingSelectionQuote.slice(0, 160) + (pendingSelectionQuote.length > 160 ? '…' : '');
-    box.style.display = 'block';
+    session.messages.push({ role: 'user', content: finalQuestion, quote });
+    saveChatSessions(getChatSessions());
+    renderChatSessionSelect();
+    await renderChatMessages();
+
+    // 2. 在提问气泡下方流式渲染 AI 回答
+    const box = $('#aiChatMessages');
+    const aiBubble = document.createElement('div');
+    aiBubble.className = 'ai-msg assistant';
+    const aiHeader = document.createElement('div');
+    aiHeader.style.cssText = 'font-size:11px;color:#6b7a8d;margin-bottom:4px;';
+    aiHeader.textContent = 'AI 回答：';
+    const aiBody = document.createElement('div');
+    aiBody.className = 'typing-cursor';
+    aiBubble.appendChild(aiHeader);
+    aiBubble.appendChild(aiBody);
+    box.appendChild(aiBubble);
+    box.scrollTop = box.scrollHeight;
+
+    const apiMessages = [{ role: 'system', content: QA_ENGINE_SYSTEM_PROMPT }];
+    const useCtx = $('#aiUseMaterialCtx')?.checked;
+    const mat = getActiveMaterial();
+    if (useCtx && mat && (mat.organizedMd || mat.rawInput)) {
+      const refText = (mat.organizedMd || mat.rawInput).slice(0, 28000);
+      apiMessages.push({
+        role: 'user',
+        content: `【当前章节参考材料：${mat.title}】\n${refText}`,
+      });
+      apiMessages.push({
+        role: 'assistant',
+        content: '已载入当前章节参考材料，请直接提问。',
+      });
+    }
+
+    const recent = session.messages.slice(-9, -1);
+    recent.forEach((m) => {
+      const contentWithQuote = m.quote ? `“${m.quote}”---${m.content}` : m.content;
+      apiMessages.push({ role: m.role, content: contentWithQuote });
+    });
+
+    const currentUserPayload = quote
+      ? `“${quote}”---${finalQuestion}`
+      : finalQuestion;
+    apiMessages.push({ role: 'user', content: currentUserPayload });
+
+    const sendBtn = $('#aiSidebarSend');
+    sendBtn.disabled = true;
+    try {
+      const reply = await chat(apiMessages, {
+        temperature: 0.25,
+        onToken: (_, full) => {
+          aiBody.textContent = full;
+          box.scrollTop = box.scrollHeight;
+        },
+      });
+      aiBody.classList.remove('typing-cursor');
+      await renderMarkdown(aiBody, reply);
+
+      const latestSessions = getChatSessions();
+      const targetSession = latestSessions.find((s) => s.id === session.id) || session;
+      targetSession.messages.push({ role: 'assistant', content: reply });
+      saveChatSessions(latestSessions);
+      box.scrollTop = box.scrollHeight;
+    } catch (err) {
+      aiBody.classList.remove('typing-cursor');
+      aiBody.innerHTML = `<span style="color:#d05a55">出错：${escapeHtml(err.message)}</span>`;
+    } finally {
+      sendBtn.disabled = false;
+    }
   }
 
   function expandAISidebar() {
