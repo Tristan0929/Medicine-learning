@@ -1,14 +1,12 @@
 /* ==========================================================================
    医学复习助手 —— 前端主逻辑
-   所有用户数据（服务商配置、Key、闪卡、术语）均存于本机 localStorage。
+   所有用户数据（服务商配置、Key、闪卡、术语、复习配置）均存于本机 localStorage。
    ========================================================================== */
 
 (() => {
   'use strict';
 
-  // ------------------ 通用工具 ------------------
-  const $ = (sel) => document.querySelector(sel);
-  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const $ = (sel) => document.querySelector(sel); const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
   const store = {
     get(key, fallback) {
@@ -24,7 +22,7 @@
     t.textContent = msg;
     t.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => t.classList.remove('show'), 2400);
+    toast._t = setTimeout(() => t.classList.remove('show'), 2600);
   }
 
   function renderMarkdown(el, text) {
@@ -57,7 +55,6 @@
   }
 
   // ------------------ 与模型通信（流式） ------------------
-  // messages: [{role, content}]；onToken(deltaText) 逐块回调；返回完整文本
   async function chat(messages, { onToken, temperature } = {}) {
     const cfg = getConfig();
     if (!cfg.apiKey) throw new Error('尚未配置 API Key，请到「设置」填写。');
@@ -76,7 +73,6 @@
       throw new Error(`请求失败（${resp.status}）：${detail}`);
     }
 
-    // 解析 SSE 流
     const reader = resp.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
@@ -87,7 +83,7 @@
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
-      buffer = lines.pop(); // 最后一行可能不完整，留到下次
+      buffer = lines.pop();
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
@@ -97,13 +93,12 @@
           const json = JSON.parse(data);
           const delta = json.choices?.[0]?.delta?.content || '';
           if (delta) { full += delta; onToken && onToken(delta, full); }
-        } catch { /* 忽略非 JSON 行（心跳等） */ }
+        } catch { /* 忽略非 JSON 行 */ }
       }
     }
     return full;
   }
 
-  // 简单封装：把结果流式渲染到某个元素
   async function chatToElement(el, messages, opts = {}) {
     el.classList.remove('md');
     el.innerHTML = '';
@@ -121,7 +116,6 @@
     return text;
   }
 
-  // 让模型返回 JSON，做健壮解析
   function extractJson(text) {
     if (!text) return null;
     let t = text.replace(/```json/gi, '```').replace(/```/g, '').trim();
@@ -133,15 +127,22 @@
     try { return JSON.parse(t.slice(start, end + 1)); } catch { return null; }
   }
 
+  function switchToTab(tabName) {
+    $$('.tab').forEach((b) => b.classList.remove('active'));
+    $$('.panel').forEach((p) => p.classList.remove('active'));
+    $(`.tab[data-tab="${tabName}"]`)?.classList.add('active');
+    $(`#tab-${tabName}`)?.classList.add('active');
+  }
+
   /* ======================================================================
      标签切换
      ====================================================================== */
   $$('.tab').forEach((btn) => {
     btn.addEventListener('click', () => {
-      $$('.tab').forEach((b) => b.classList.remove('active'));
-      $$('.panel').forEach((p) => p.classList.remove('active'));
-      btn.classList.add('active');
-      $('#tab-' + btn.dataset.tab).classList.add('active');
+      switchToTab(btn.dataset.tab);
+      if (btn.dataset.tab === 'qa') {
+        syncNotesToQAIfEmpty();
+      }
     });
   });
 
@@ -159,14 +160,14 @@
       const p = PROVIDERS[e.target.value];
       $('#baseUrl').value = p.baseUrl;
       $('#baseUrl').readOnly = e.target.value !== 'custom';
-      if (p.model) $('#model').value = p.model; // 自动带出默认模型，可自行修改
+      if (p.model) $('#model').value = p.model;
     });
     $('#baseUrl').readOnly = cfg.provider !== 'custom';
 
     $('#saveSettings').addEventListener('click', saveSettings);
     $('#testSettings').addEventListener('click', testConnection);
     $('#clearAll').addEventListener('click', () => {
-      if (confirm('确定清空本机保存的所有数据？包括 Key、闪卡、术语表。此操作不可撤销。')) {
+      if (confirm('确定清空本机保存的所有数据？包括 Key、闪卡、术语表、复习配置。此操作不可撤销。')) {
         localStorage.clear();
         location.reload();
       }
@@ -214,18 +215,38 @@
     const cfg = getConfig();
     if (!cfg.apiKey || !cfg.model) {
       toast('请先到「设置」配置服务商与模型');
-      $$('.tab').forEach((b) => b.classList.remove('active'));
-      $$('.panel').forEach((p) => p.classList.remove('active'));
-      $('.tab[data-tab="settings"]').classList.add('active');
-      $('#tab-settings').classList.add('active');
+      switchToTab('settings');
       return false;
     }
     return true;
   }
 
   /* ======================================================================
-     教材梳理
+     教材梳理（整理后顺承到 AI 问答）
      ====================================================================== */
+  let latestOrganizedNoteMd = '';
+
+  function applyOrganizedTextToQA(mdText, showToast = false) {
+    if (!mdText) return;
+    latestOrganizedNoteMd = mdText;
+    $('#qaInput').value = mdText;
+    renderMarkdown($('#qaContent'), mdText);
+    $('#qaExport').disabled = false;
+    if (showToast) toast('已将梳理内容顺承至 AI 问答');
+  }
+
+  function syncNotesToQAIfEmpty() {
+    if (!latestOrganizedNoteMd) return;
+    if (!$('#qaInput').value.trim()) {
+      $('#qaInput').value = latestOrganizedNoteMd;
+    }
+    const qaContentEl = $('#qaContent');
+    if (qaContentEl.querySelector('.placeholder')) {
+      renderMarkdown(qaContentEl, latestOrganizedNoteMd);
+      $('#qaExport').disabled = false;
+    }
+  }
+
   function initNotes() {
     $('#notesRun').addEventListener('click', async () => {
       if (!ensureConfigured()) return;
@@ -248,13 +269,15 @@
 
       const btn = $('#notesRun'); btn.disabled = true; btn.textContent = '生成中…';
       try {
-        await chatToElement($('#notesOutput'), [
+        const md = await chatToElement($('#notesOutput'), [
           { role: 'system', content: sys },
           { role: 'user', content: prompt },
         ]);
         $('#notesExport').disabled = false;
         $('#notesActions').style.display = 'flex';
         $('#notesToGlossary').style.display = withEn ? 'inline-block' : 'none';
+        // 自动顺承到 AI 问答，无需重新粘贴整理
+        applyOrganizedTextToQA(md, false);
       } catch (err) {
         $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
       } finally {
@@ -266,10 +289,17 @@
       exportPDF($('#notesOutput'), '教材复习笔记'));
 
     $('#notesToCards').addEventListener('click', () =>
-      generateCardsFrom($('#notesInput').value.trim()));
+      generateCardsFrom(latestOrganizedNoteMd || $('#notesInput').value.trim()));
 
     $('#notesToGlossary').addEventListener('click', () =>
-      extractGlossaryFrom($('#notesInput').value.trim()));
+      extractGlossaryFrom(latestOrganizedNoteMd || $('#notesInput').value.trim()));
+
+    $('#notesToQA').addEventListener('click', () => {
+      const text = latestOrganizedNoteMd || $('#notesInput').value.trim();
+      if (!text) return toast('暂无可顺承的梳理内容');
+      applyOrganizedTextToQA(text, true);
+      switchToTab('qa');
+    });
   }
 
   /* ======================================================================
@@ -313,17 +343,17 @@
      AI 问答
      ====================================================================== */
   function initQA() {
-    // 排版整理
     $('#qaFormat').addEventListener('click', async () => {
       if (!ensureConfigured()) return;
       const src = $('#qaInput').value.trim();
       if (!src) return toast('请先粘贴内容');
       const btn = $('#qaFormat'); btn.disabled = true; btn.textContent = '整理中…';
       try {
-        await chatToElement($('#qaContent'), [
+        const formatted = await chatToElement($('#qaContent'), [
           { role: 'system', content: '你是排版助手，只对内容做结构化整理，不增删知识、不做点评。' },
           { role: 'user', content: '请把下面的内容重新排版成清晰易读的 Markdown（合理分段、加小标题、要点用列表、保留原意），直接输出整理后的正文：\n\n"""\n' + src + '\n"""' },
         ]);
+        latestOrganizedNoteMd = formatted;
         $('#qaExport').disabled = false;
       } catch (err) {
         $('#qaContent').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
@@ -332,14 +362,17 @@
       }
     });
 
-    // 自由提问
+    $('#qaSyncFromNotes').addEventListener('click', () => {
+      if (!latestOrganizedNoteMd) return toast('「教材梳理」中还没有已生成的笔记');
+      applyOrganizedTextToQA(latestOrganizedNoteMd, true);
+    });
+
     $('#qaAsk').addEventListener('click', () => askQuestion($('#qaAskInput').value.trim(), ''));
     $('#qaAskInput').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') askQuestion($('#qaAskInput').value.trim(), '');
     });
 
     $('#qaExport').addEventListener('click', () => {
-      // 导出整理内容 + 问答记录
       const wrap = document.createElement('div');
       wrap.className = 'md';
       wrap.innerHTML = '<h1>整理内容</h1>' + $('#qaContent').innerHTML +
@@ -379,7 +412,6 @@
     }
   }
 
-  // 选中文字 → 浮动提问按钮
   function initSelectionAsk() {
     const askBtn = $('#selectionAskBtn');
     let selectedText = '';
@@ -414,14 +446,85 @@
   }
 
   /* ======================================================================
-     闪卡（间隔重复，简化版 SM-2）
+     闪卡（艾宾浩斯比例 / 强制固定时间 + 独立复习视图 + 终止复习）
      ====================================================================== */
+  // 艾宾浩斯经典阶段倍率（以“忘记”初始基准分钟数 baseMinutes 为 1 倍）
+  // 对应典型节点：1x(10m), 3x(30m), 72x(12h), 144x(1d), 288x(2d), 576x(4d), 1008x(7d), 2160x(15d)
+  const EBBINGHAUS_RATIOS = [1, 3, 72, 144, 288, 576, 1008, 2160];
+
+  const DEFAULT_REVIEW_CFG = {
+    mode: 'ebbinghaus',     // 'ebbinghaus'（艾宾浩斯比例） | 'fixed'（强制固定时间）
+    baseMinutes: 10,        // 艾宾浩斯模式下“忘记”/初始基准分钟数（如 10 分钟）
+    ebbinghausFuzzyRatio: 0.6, // 艾宾浩斯模式下“模糊”相对于当前认识/基准的倍率
+    fixedForgetMin: 10,     // 强制固定时间：忘记（分钟）
+    fixedFuzzyMin: 30,      // 强制固定时间：模糊（分钟）
+    fixedKnowMin: 1440,     // 强制固定时间：认识（分钟，默认 1440 = 1天）
+  };
+
+  function getReviewCfg() {
+    return { ...DEFAULT_REVIEW_CFG, ...store.get('reviewCfg', {}) };
+  }
+  function saveReviewCfg(cfg) {
+    store.set('reviewCfg', cfg);
+    updateReviewModeBadge();
+  }
+  function updateReviewModeBadge() {
+    const cfg = getReviewCfg();
+    const el = $('#reviewModeTag');
+    if (!el) return;
+    el.textContent = cfg.mode === 'fixed'
+      ? `强制固定时间（忘 ${cfg.fixedForgetMin}m / 模 ${cfg.fixedFuzzyMin}m / 识 ${cfg.fixedKnowMin}m）`
+      : `艾宾浩斯比例模式（基准 ${cfg.baseMinutes} 分钟）`;
+  }
+
+  function formatMinutesHuman(mins) {
+    if (mins < 60) return `${Math.max(1, Math.round(mins))} 分钟后`;
+    const hours = mins / 60;
+    if (hours < 24) return `${Number(hours.toFixed(1))} 小时后`;
+    const days = hours / 24;
+    return `${Number(days.toFixed(1))} 天后`;
+  }
+
+  // 根据评分 q (0=忘记, 3=模糊, 5=认识) 计算下次复习间隔（分钟）
+  function computeNextIntervalMinutes(card, q) {
+    const cfg = getReviewCfg();
+    const step = Math.max(0, Number(card.step || 0));
+
+    if (cfg.mode === 'fixed') {
+      if (q === 0) return Math.max(1, Number(cfg.fixedForgetMin) || 10);
+      if (q === 3) return Math.max(1, Number(cfg.fixedFuzzyMin) || 30);
+      return Math.max(1, Number(cfg.fixedKnowMin) || 1440);
+    }
+
+    // 艾宾浩斯比例模式：按 baseMinutes 等比缩放
+    const base = Math.max(1, Number(cfg.baseMinutes) || 10);
+    if (q === 0) {
+      return base;
+    }
+    if (q === 3) {
+      const ratio = EBBINGHAUS_RATIOS[Math.min(step, EBBINGHAUS_RATIOS.length - 1)];
+      return Math.max(base, Math.round(base * ratio * (Number(cfg.ebbinghausFuzzyRatio) || 0.6)));
+    }
+    // q === 5（认识）
+    const ratio = EBBINGHAUS_RATIOS[Math.min(step, EBBINGHAUS_RATIOS.length - 1)];
+    return Math.max(base, Math.round(base * ratio));
+  }
+
   function getCards() { return store.get('cards', []); }
   function saveCards(c) { store.set('cards', c); }
 
+  let reviewQueue = [];
+  let currentCard = null;
+  let sessionTotalCount = 0;
+  let sessionReviewedCount = 0;
+  let isReviewing = false;
+
   function initCards() {
+    updateReviewModeBadge();
     renderCardList();
     $('#cardsStart').addEventListener('click', startReview);
+    $('#cardsStop').addEventListener('click', () => stopReview('已终止复习，当前进度已保存'));
+    $('#cardsIntervalCfg').addEventListener('click', openReviewConfigModal);
     $('#cardsAdd').addEventListener('click', () => {
       openModal('添加闪卡', `<textarea id="mFront" rows="2" placeholder="正面（问题 / 英文）"></textarea>
         <textarea id="mBack" rows="2" placeholder="背面（答案 / 中文）"></textarea>`,
@@ -438,13 +541,74 @@
       b.addEventListener('click', () => gradeCard(parseInt(b.dataset.grade, 10))));
   }
 
+  function openReviewConfigModal() {
+    const cfg = getReviewCfg();
+    openModal('闪卡复习时间设置', `
+      <div class="modal-form-row">
+        <label>复习规律模式</label>
+        <select id="cfgReviewMode">
+          <option value="ebbinghaus" ${cfg.mode === 'ebbinghaus' ? 'selected' : ''}>艾宾浩斯遗忘曲线比例（推荐）</option>
+          <option value="fixed" ${cfg.mode === 'fixed' ? 'selected' : ''}>强制固定时间（不按艾宾浩斯规律）</option>
+        </select>
+      </div>
+      <div id="cfgEbbinghausBox" style="display:${cfg.mode === 'ebbinghaus' ? 'block' : 'none'}">
+        <div class="modal-form-row">
+          <label>初始/“忘记”基准间隔（分钟）</label>
+          <input type="number" id="cfgBaseMinutes" min="1" value="${cfg.baseMinutes}" />
+          <small>例如填 10，则后续阶段按艾宾浩斯比例自动换算（10m → 30m → 12h → 1d → 2d → 4d → 7d → 15d）。</small>
+        </div>
+        <div class="modal-form-row">
+          <label>“模糊”相对倍率</label>
+          <input type="number" id="cfgFuzzyRatio" min="0.1" max="2" step="0.1" value="${cfg.ebbinghausFuzzyRatio}" />
+          <small>默认 0.6，表示“模糊”间隔约为当前艾宾浩斯节点的 0.6 倍。</small>
+        </div>
+      </div>
+      <div id="cfgFixedBox" style="display:${cfg.mode === 'fixed' ? 'block' : 'none'}">
+        <div class="modal-form-row">
+          <label>“忘记”固定间隔（分钟）</label>
+          <input type="number" id="cfgFixedForget" min="1" value="${cfg.fixedForgetMin}" />
+        </div>
+        <div class="modal-form-row">
+          <label>“模糊”固定间隔（分钟）</label>
+          <input type="number" id="cfgFixedFuzzy" min="1" value="${cfg.fixedFuzzyMin}" />
+        </div>
+        <div class="modal-form-row">
+          <label>“认识”固定间隔（分钟，1440 = 1天）</label>
+          <input type="number" id="cfgFixedKnow" min="1" value="${cfg.fixedKnowMin}" />
+        </div>
+      </div>
+    `, () => {
+      const mode = $('#cfgReviewMode').value;
+      saveReviewCfg({
+        mode,
+        baseMinutes: Math.max(1, parseInt($('#cfgBaseMinutes').value, 10) || 10),
+        ebbinghausFuzzyRatio: Math.max(0.1, parseFloat($('#cfgFuzzyRatio').value) || 0.6),
+        fixedForgetMin: Math.max(1, parseInt($('#cfgFixedForget').value, 10) || 10),
+        fixedFuzzyMin: Math.max(1, parseInt($('#cfgFixedFuzzy').value, 10) || 30),
+        fixedKnowMin: Math.max(1, parseInt($('#cfgFixedKnow').value, 10) || 1440),
+      });
+      toast('复习时间设置已保存');
+    });
+
+    setTimeout(() => {
+      $('#cfgReviewMode')?.addEventListener('change', (e) => {
+        const isFixed = e.target.value === 'fixed';
+        $('#cfgEbbinghausBox').style.display = isFixed ? 'none' : 'block';
+        $('#cfgFixedBox').style.display = isFixed ? 'block' : 'none';
+      });
+    }, 30);
+  }
+
   function addCards(arr) {
     const cards = getCards();
     const now = Date.now();
     arr.forEach((c) => cards.push({
       id: 'c' + now + Math.random().toString(36).slice(2, 7),
-      front: c.front, back: c.back,
-      ef: 2.5, interval: 0, reps: 0, due: now,
+      front: c.front,
+      back: c.back,
+      step: 0,
+      reps: 0,
+      due: now,
     }));
     saveCards(cards);
     renderCardList();
@@ -453,22 +617,32 @@
 
   function renderCardList() {
     const cards = getCards();
+    const now = Date.now();
+    const dueCount = cards.filter((c) => (c.due || 0) <= now).length;
     $('#cardsTotal').textContent = cards.length;
-    const due = cards.filter((c) => c.due <= Date.now()).length;
-    $('#cardsDue').textContent = '待复习 ' + due;
+    $('#cardsDue').textContent = '待复习 ' + dueCount;
     $('#cardsExport').disabled = cards.length === 0;
 
     const wrap = $('#cardList');
+    if (isReviewing) {
+      wrap.style.display = 'none';
+      return;
+    }
+    wrap.style.display = 'block';
+
     if (!cards.length) {
       wrap.innerHTML = '<p class="placeholder">还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>';
       return;
     }
     wrap.innerHTML = '';
     cards.forEach((c) => {
+      const dueDiffMin = Math.round(((c.due || now) - now) / 60000);
+      const dueTag = dueDiffMin <= 0 ? '现在到期' : `${formatMinutesHuman(dueDiffMin)}到期`;
       const row = document.createElement('div');
       row.className = 'card-row';
       row.innerHTML = `<span class="front">${escapeHtml(c.front)}</span>
         <span class="back">${escapeHtml(c.back)}</span>
+        <span style="font-size:12px;color:#6b7a8d;white-space:nowrap">${dueTag}</span>
         <button class="del" data-id="${c.id}">删除</button>`;
       wrap.appendChild(row);
     });
@@ -478,26 +652,43 @@
     }));
   }
 
-  let reviewQueue = [], currentCard = null;
   function startReview() {
     const cards = getCards();
-    reviewQueue = cards.filter((c) => c.due <= Date.now());
+    if (!cards.length) return toast('还没有闪卡');
+    const now = Date.now();
+    reviewQueue = cards.filter((c) => (c.due || 0) <= now);
     if (!reviewQueue.length) {
-      // 没有到期的，就复习全部
       reviewQueue = cards.slice();
     }
-    if (!reviewQueue.length) return toast('还没有闪卡');
+    sessionTotalCount = reviewQueue.length;
+    sessionReviewedCount = 0;
+    isReviewing = true;
+
+    $('#cardsTopBar').style.display = 'none';
+    $('#cardList').style.display = 'none';
     $('#reviewArea').style.display = 'block';
+    updateReviewModeBadge();
     nextCard();
+  }
+
+  function stopReview(msg = '已终止复习') {
+    isReviewing = false;
+    currentCard = null;
+    reviewQueue = [];
+    $('#reviewArea').style.display = 'none';
+    $('#cardsTopBar').style.display = 'flex';
+    renderCardList();
+    toast(msg);
   }
 
   function nextCard() {
     if (!reviewQueue.length) {
-      $('#reviewArea').style.display = 'none';
-      renderCardList();
-      return toast('本轮复习完成 🎉');
+      stopReview('本轮复习完成 🎉 进度已更新');
+      return;
     }
     currentCard = reviewQueue.shift();
+    const curIdx = Math.min(sessionTotalCount, sessionReviewedCount + 1);
+    $('#reviewProgress').textContent = `进度 ${curIdx} / ${sessionTotalCount}`;
     $('#cardFront').textContent = currentCard.front;
     $('#cardBack').textContent = currentCard.back;
     $('#flashcard').classList.remove('flipped');
@@ -513,25 +704,37 @@
     }
   }
 
-  // SM-2 简化：q>=3 正确
   function gradeCard(q) {
+    if (!currentCard) return;
     const cards = getCards();
     const card = cards.find((c) => c.id === currentCard.id);
+    const intervalMin = computeNextIntervalMinutes(card || currentCard, q);
+    const labelMap = { 0: '忘记', 3: '模糊', 5: '认识' };
+
     if (card) {
-      if (q < 3) { card.reps = 0; card.interval = 0; }
-      else {
-        card.reps += 1;
-        if (card.reps === 1) card.interval = 1;
-        else if (card.reps === 2) card.interval = 3;
-        else card.interval = Math.round(card.interval * card.ef);
-        card.ef = Math.max(1.3, card.ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)));
+      const prevStep = Number(card.step || 0);
+      if (q === 0) {
+        card.step = 0;
+        card.reps = 0;
+      } else if (q === 3) {
+        card.step = Math.max(0, prevStep);
+        card.reps = (card.reps || 0) + 1;
+      } else {
+        card.step = Math.min(EBBINGHAUS_RATIOS.length - 1, prevStep + 1);
+        card.reps = (card.reps || 0) + 1;
       }
-      // interval 用「分钟」更适合当场复习；忘记则约 1 分钟后再来，认识则按天
-      const ms = q < 3 ? 60 * 1000 : card.interval * 24 * 60 * 60 * 1000;
-      card.due = Date.now() + ms;
+      card.due = Date.now() + intervalMin * 60 * 1000;
       saveCards(cards);
-      if (q < 3) reviewQueue.push(card); // 忘记的本轮末尾再来
     }
+
+    sessionReviewedCount += 1;
+    // 立即刷新外层待复习数量与列表状态
+    const now = Date.now();
+    const dueNow = getCards().filter((c) => (c.due || 0) <= now).length;
+    $('#cardsDue').textContent = '待复习 ' + dueNow;
+    $('#cardsTotal').textContent = getCards().length;
+
+    toast(`已标记「${labelMap[q] || '已评'}」· ${formatMinutesHuman(intervalMin)}复习`);
     nextCard();
   }
 
@@ -630,8 +833,6 @@
     }));
   }
 
-  // 从笔记正文里解析「英文名词」表格
-  // 直接从教材原文提取英文名词（不依赖笔记里是否渲染出表格，最稳）
   async function extractGlossaryFrom(src) {
     if (!src) return toast('请先在上方粘贴教材内容');
     if (!ensureConfigured()) return;
@@ -649,7 +850,7 @@
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
         addGlossary(arr.filter((x) => x && x.en));
-        $('.tab[data-tab="glossary"]').click(); // 切到术语表
+        switchToTab('glossary');
       } else {
         toast('这段内容里没找到英文名词');
       }
@@ -665,7 +866,6 @@
      ====================================================================== */
   function exportPDF(sourceEl, filename) {
     const clone = sourceEl.cloneNode(true);
-    // 去掉导出中不需要的按钮
     clone.querySelectorAll('button').forEach((b) => b.remove());
     const container = document.createElement('div');
     container.style.padding = '24px';
@@ -681,7 +881,6 @@
     container.appendChild(date);
     container.appendChild(clone);
 
-    // 让表格边框在 PDF 里显示
     const style = document.createElement('style');
     style.textContent = 'table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:6px 10px}th{background:#e8f2fb}h1,h2,h3{color:#135a91}';
     container.appendChild(style);
