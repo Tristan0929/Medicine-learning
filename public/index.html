@@ -30,7 +30,7 @@
     <section class="panel active" id="tab-notes">
       <div class="panel-head">
         <h2>教材梳理</h2>
-        <p class="hint">贴入文字版教材，AI 帮你提炼重点、给出记忆方法。</p>
+        <p class="hint">贴入文字版教材，AI 帮你提炼重点、给出记忆方法；整理后可直接顺承到「AI 问答」。</p>
       </div>
       <textarea id="notesInput" class="big-input" placeholder="在这里粘贴教材内容……"></textarea>
       <div class="toolbar">
@@ -47,6 +47,7 @@
       <div class="toolbar" id="notesActions" style="display:none">
         <button class="btn ghost" id="notesToCards">把要点做成闪卡</button>
         <button class="btn ghost" id="notesToGlossary">把英文名词加入术语表</button>
+        <button class="btn ghost" id="notesToQA">顺承到 AI 问答 →</button>
       </div>
     </section>
 
@@ -95,11 +96,12 @@
     <section class="panel" id="tab-qa">
       <div class="panel-head">
         <h2>AI 问答助手</h2>
-        <p class="hint">粘贴内容点「排版整理」，然后<strong>选中任意文字即可就地提问</strong>；也可在下方直接提问。</p>
+        <p class="hint">会自动承接「教材梳理」整理后的内容；<strong>选中任意文字即可就地提问</strong>，也可直接粘贴内容或提问。</p>
       </div>
-      <textarea id="qaInput" class="mid-input" placeholder="粘贴要整理/学习的文字内容……"></textarea>
+      <textarea id="qaInput" class="mid-input" placeholder="已自动承接教材梳理内容，也可手动粘贴其他文字……"></textarea>
       <div class="toolbar">
         <button class="btn primary" id="qaFormat">排版整理</button>
+        <button class="btn ghost" id="qaSyncFromNotes">重新同步教材梳理</button>
         <button class="btn" id="qaExport" disabled>导出 PDF</button>
       </div>
       <div class="output card-surface selectable" id="qaContent">
@@ -118,33 +120,43 @@
     <section class="panel" id="tab-cards">
       <div class="panel-head">
         <h2>智能闪卡</h2>
-        <p class="hint">间隔重复算法安排复习。今天该背的会自动排到前面。</p>
+        <p class="hint">支持艾宾浩斯曲线比例调节或强制固定间隔；开始复习时隐藏下方条目，避免提前看到答案。</p>
       </div>
-      <div class="toolbar">
+      <div class="toolbar" id="cardsTopBar">
         <span class="pill" id="cardsDue">待复习 0</span>
         <span class="pill">总计 <span id="cardsTotal">0</span></span>
         <button class="btn primary" id="cardsStart">开始复习</button>
         <button class="btn ghost" id="cardsAdd">手动添加</button>
+        <button class="btn ghost" id="cardsIntervalCfg">复习时间设置</button>
         <button class="btn" id="cardsExport" disabled>导出 PDF</button>
       </div>
 
-      <div class="review-area" id="reviewArea" style="display:none">
+      <!-- 独立复习视图（开始复习时显示，隐藏下方条目列表） -->
+      <div class="review-modal-box" id="reviewArea" style="display:none">
+        <div class="review-top-bar">
+          <span class="review-progress" id="reviewProgress">进度 0 / 0</span>
+          <span class="review-mode-tag" id="reviewModeTag">艾宾浩斯比例模式</span>
+          <button class="btn ghost danger-text" id="cardsStop">终止复习</button>
+        </div>
+
         <div class="flashcard" id="flashcard">
           <div class="flashcard-inner">
             <div class="flashcard-face front" id="cardFront"></div>
             <div class="flashcard-face back" id="cardBack"></div>
           </div>
         </div>
+
         <div class="review-controls" id="reviewControls">
-          <button class="btn" id="cardFlip">翻卡</button>
+          <button class="btn primary" id="cardFlip">翻卡查看答案</button>
         </div>
         <div class="grade-controls" id="gradeControls" style="display:none">
-          <button class="btn grade-hard" data-grade="0">忘记</button>
-          <button class="btn grade-mid" data-grade="3">模糊</button>
-          <button class="btn grade-easy" data-grade="5">认识</button>
+          <button class="btn grade-hard" data-grade="0" id="btnGradeHard">忘记</button>
+          <button class="btn grade-mid" data-grade="3" id="btnGradeMid">模糊</button>
+          <button class="btn grade-easy" data-grade="5" id="btnGradeEasy">认识</button>
         </div>
       </div>
 
+      <!-- 条目列表（复习进行中自动隐藏） -->
       <div class="card-list card-surface" id="cardList">
         <p class="placeholder">还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>
       </div>
@@ -231,7 +243,6 @@
 
   <div id="toast" class="toast"></div>
 
-  <!-- 第三方库：Markdown 渲染 + PDF 导出 -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
   <script src="app.js"></script>
