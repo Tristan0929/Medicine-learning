@@ -983,6 +983,46 @@
     return list.find((m) => m.id === id) || list[0] || null;
   }
 
+  // 保存或更新当前教材记录，并自动顺承到 AI 问答
+  function upsertCurrentMaterial({ title, rawInput, organizedMd }) {
+    const list = getMaterials();
+    let cur = list.find((m) => m.id === getActiveMaterialId());
+    const now = Date.now();
+    const cleanTitle = (
+      title ||
+      (organizedMd || '').split('\n').find((l) => l.trim()) ||
+      '未命名教材'
+    )
+      .replace(/^#+\s*/, '')
+      .trim()
+      .slice(0, 36);
+
+    if (!cur) {
+      cur = {
+        id: 'mat_' + now + '_' + Math.random().toString(36).slice(2, 6),
+        title: cleanTitle,
+        rawInput: rawInput || '',
+        organizedMd: organizedMd || '',
+        qaItems: [],
+        createdAt: now,
+      };
+      list.unshift(cur);
+    } else {
+      if (cleanTitle) cur.title = cleanTitle;
+      if (typeof rawInput === 'string') cur.rawInput = rawInput;
+      if (typeof organizedMd === 'string') cur.organizedMd = organizedMd;
+      cur.updatedAt = now;
+    }
+
+    setActiveMaterialId(cur.id);
+    saveMaterials(list);
+    applyOrganizedTextToQA(cur.organizedMd, false);
+    renderMaterialSelect();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    return cur;
+  }
+   
   function renderMaterialSelect() {
     const sel = $('#activeMaterialSelect');
     if (!sel) return;
