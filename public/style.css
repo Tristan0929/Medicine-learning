@@ -215,3 +215,55 @@ textarea:focus, input:focus, select:focus {
   .status-chip { order: 3; }
   .content { padding: 16px 12px 80px; }
 }
+
+/* ---------- 独立闪卡复习区 ---------- */
+.review-modal-box {
+  margin: 18px 0 24px;
+  padding: 22px;
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 28px rgba(26, 115, 183, 0.12);
+}
+.review-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.review-progress {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--blue-dark);
+}
+.review-mode-tag {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--blue-tint);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.danger-text {
+  color: var(--red);
+  border-color: rgba(208, 90, 85, 0.35);
+}
+.modal-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.modal-form-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.modal-inline-2 {
+  display: grid;
+  grid-template-columns: 1fr 110px;
+  gap: 8px;
+}
