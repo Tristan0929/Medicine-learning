@@ -1,12 +1,12 @@
 /* ==========================================================================
-   医学复习助手 —— 前端主逻辑
-   所有用户数据（服务商配置、Key、闪卡、术语、复习配置）均存于本机 localStorage。
+   医学复习助手 —— 前端主逻辑（含全局 AI 问答侧栏、划词提问、逐字稿梳理、记忆级联管理）
    ========================================================================== */
 
 (() => {
   'use strict';
 
-  const $ = (sel) => document.querySelector(sel); const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
   const store = {
     get(key, fallback) {
@@ -32,15 +32,21 @@
 
   // ------------------ 服务商预设 ------------------
   const PROVIDERS = {
-    deepseek: { label: 'DeepSeek',        baseUrl: 'https://api.deepseek.com',                model: 'deepseek-v4-flash' },
-    openai:   { label: 'OpenAI',          baseUrl: 'https://api.openai.com/v1',               model: 'gpt-4o-mini' },
-    moonshot: { label: 'Kimi / Moonshot', baseUrl: 'https://api.moonshot.cn/v1',              model: 'moonshot-v1-8k' },
-    zhipu:    { label: '智谱 GLM',        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',    model: 'glm-4-flash' },
-    custom:   { label: '自定义',          baseUrl: '',                                        model: '' },
+    deepseek:   { label: 'DeepSeek',        baseUrl: 'https://api.deepseek.com',                model: 'deepseek-v4-flash' },
+    modelscope: { label: 'ModelScope 魔搭', baseUrl: 'https://api-inference.modelscope.cn/v1',  model: 'deepseek-ai/DeepSeek-V4.1-Flash' },
+    openai:     { label: 'OpenAI',          baseUrl: 'https://api.openai.com/v1',               model: 'gpt-4o-mini' },
+    moonshot:   { label: 'Kimi / Moonshot', baseUrl: 'https://api.moonshot.cn/v1',              model: 'moonshot-v1-8k' },
+    zhipu:      { label: '智谱 GLM',        baseUrl: 'https://open.bigmodel.cn/api/paas/v4',    model: 'glm-4-flash' },
+    custom:     { label: '自定义',          baseUrl: '',                                        model: '' },
   };
 
   function getConfig() {
-    return store.get('cfg', { provider: 'deepseek', baseUrl: PROVIDERS.deepseek.baseUrl, apiKey: '', model: PROVIDERS.deepseek.model });
+    return store.get('cfg', {
+      provider: 'deepseek',
+      baseUrl: PROVIDERS.deepseek.baseUrl,
+      apiKey: '',
+      model: PROVIDERS.deepseek.model,
+    });
   }
   function setConfig(cfg) { store.set('cfg', cfg); refreshModelChip(); }
 
@@ -58,12 +64,18 @@
   async function chat(messages, { onToken, temperature } = {}) {
     const cfg = getConfig();
     if (!cfg.apiKey) throw new Error('尚未配置 API Key，请到「设置」填写。');
-    if (!cfg.model) throw new Error('尚未选择模型，请到「设置」读取并选择模型。');
+    if (!cfg.model) throw new Error('尚未选择模型，请到「设置」填写模型名。');
 
     const resp = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ baseUrl: cfg.baseUrl, apiKey: cfg.apiKey, model: cfg.model, messages, temperature }),
+      body: JSON.stringify({
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        messages,
+        temperature,
+      }),
     });
 
     if (!resp.ok) {
@@ -93,7 +105,7 @@
           const json = JSON.parse(data);
           const delta = json.choices?.[0]?.delta?.content || '';
           if (delta) { full += delta; onToken && onToken(delta, full); }
-        } catch { /* 忽略非 JSON 行 */ }
+        } catch { /* 忽略心跳等非 JSON 行 */ }
       }
     }
     return full;
@@ -135,15 +147,262 @@
   }
 
   /* ======================================================================
+     存储容量估算 & 记忆备份导出
+     ====================================================================== */
+  function estimateLocalStorageBytes() {
+    let chars = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || '';
+      const v = localStorage.getItem(k) || '';
+      chars += k.length + v.length;
+    }
+    return chars * 2;
+  }
+
+  function formatBytes(bytes) {
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function refreshStorageHint() {
+    const el = $('#storageQuotaHint');
+    if (!el) return;
+    const used = estimateLocalStorageBytes();
+    const limit = 5 * 1024 * 1024;
+    const pct = Math.min(100, ((used / limit) * 100).toFixed(1));
+    el.textContent = `本机浏览器已用 ${formatBytes(used)}（常见上限约 5 MB，占 ${pct}%；约可保留上百万字，建议定期导出备份 JSON 防丢）`;
+  }
+
+  /* ======================================================================
+     章节教材记忆（串联教材梳理、闪卡、术语表、AI 侧栏）
+     ====================================================================== */
+  function getMaterials() { return store.get('materials', []); }
+  function saveMaterials(list) {
+    try {
+      store.set('materials', list);
+      refreshStorageHint();
+      return true;
+    } catch {
+      toast('浏览器存储空间已满！请先导出备份或删除部分旧记忆');
+      return false;
+    }
+  }
+
+  function getActiveMaterialId() { return store.get('activeMaterialId', ''); }
+  function setActiveMaterialId(id) { store.set('activeMaterialId', id || ''); }
+  function getActiveMaterial() {
+    const list = getMaterials();
+    const id = getActiveMaterialId();
+    return list.find((m) => m.id === id) || list[0] || null;
+  }
+
+  function deriveCleanChapterTitle(customTitle, organizedMd, rawInput) {
+    const manual = String(customTitle || '').trim();
+    if (manual) return manual.slice(0, 40);
+
+    // 从整理后的笔记中找第一个有意义的 Markdown 标题或首行
+    const lines = String(organizedMd || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      const cleaned = line
+        .replace(/^#+\s*/, '')
+        .replace(/^【|】$/g, '')
+        .replace(/[*`]/g, '')
+        .trim();
+      if (cleaned && cleaned.length >= 2 && !/^(重点提炼|易混|记忆方法|课程事项)/.test(cleaned)) {
+        return cleaned.slice(0, 36);
+      }
+    }
+
+    const fallback = String(rawInput || '').replace(/\s+/g, ' ').trim().slice(0, 28);
+    return fallback ? `${fallback}…` : `复习记录_${new Date().toLocaleDateString('zh-CN')}`;
+  }
+
+  function upsertCurrentMaterial({ customTitle, sourceType, rawInput, organizedMd, createNew = false }) {
+    const list = getMaterials();
+    let cur = createNew ? null : list.find((m) => m.id === getActiveMaterialId());
+    const now = Date.now();
+    const finalTitle = deriveCleanChapterTitle(customTitle, organizedMd, rawInput);
+
+    if (!cur) {
+      cur = {
+        id: 'mat_' + now + '_' + Math.random().toString(36).slice(2, 6),
+        title: finalTitle,
+        sourceType: sourceType || 'textbook',
+        rawInput: rawInput || '',
+        organizedMd: organizedMd || '',
+        createdAt: now,
+      };
+      list.unshift(cur);
+    } else {
+      cur.title = finalTitle;
+      if (sourceType) cur.sourceType = sourceType;
+      if (typeof rawInput === 'string') cur.rawInput = rawInput;
+      if (typeof organizedMd === 'string') cur.organizedMd = organizedMd;
+      cur.updatedAt = now;
+    }
+
+    setActiveMaterialId(cur.id);
+    saveMaterials(list);
+    renderMaterialSelect();
+    updateAIContextBadge();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    return cur;
+  }
+
+  function renderMaterialSelect() {
+    const sel = $('#activeMaterialSelect');
+    if (!sel) return;
+    const list = getMaterials();
+    const cur = getActiveMaterial();
+    sel.innerHTML = '';
+    if (!list.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = '（尚未保存章节记忆）';
+      sel.appendChild(opt);
+      return;
+    }
+    list.forEach((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      const tag = m.sourceType === 'transcript' ? '[逐字稿] ' : '';
+      opt.textContent = tag + m.title;
+      if (cur && cur.id === m.id) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function switchToMaterial(id) {
+    const list = getMaterials();
+    const target = list.find((m) => m.id === id);
+    if (!target) return;
+    setActiveMaterialId(target.id);
+    $('#notesChapterTitle').value = target.title || '';
+    $('#notesSourceType').value = target.sourceType || 'textbook';
+    $('#notesInput').value = target.rawInput || '';
+    if (target.organizedMd) {
+      renderMarkdown($('#notesOutput'), target.organizedMd);
+      $('#notesExport').disabled = false;
+      $('#notesActions').style.display = 'flex';
+    } else {
+      $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
+      $('#notesExport').disabled = true;
+      $('#notesActions').style.display = 'none';
+    }
+    renderMaterialSelect();
+    updateAIContextBadge();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    toast(`已切换到：${target.title}`);
+  }
+
+  window.selectMaterialFromModal = function(id) {
+    switchToMaterial(id);
+    closeModal();
+  };
+
+  // 回看记忆里删除某一条时，级联删除整页所有部分的对应记忆
+  window.deleteMaterialCascade = function(materialId) {
+    const list = getMaterials();
+    const target = list.find((m) => m.id === materialId);
+    if (!target) return;
+
+    if (!confirm(`确定删除「${target.title}」吗？\n该章节下的梳理笔记、关联闪卡、关联术语及关联对话将被全部删除，不可撤销。`)) {
+      return;
+    }
+
+    saveMaterials(list.filter((m) => m.id !== materialId));
+    saveCards(getCards().filter((c) => c.materialId !== materialId));
+    saveGlossary(getGlossary().filter((g) => g.materialId !== materialId));
+    saveChatSessions(getChatSessions().filter((s) => s.materialId !== materialId));
+
+    if (getActiveMaterialId() === materialId) {
+      const fallback = getMaterials()[0] || null;
+      setActiveMaterialId(fallback ? fallback.id : '');
+      if (fallback) {
+        switchToMaterial(fallback.id);
+      } else {
+        $('#notesChapterTitle').value = '';
+        $('#notesInput').value = '';
+        $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
+        $('#notesExport').disabled = true;
+        $('#notesActions').style.display = 'none';
+      }
+    }
+
+    ensureActiveChatSession();
+    renderChatSessionSelect();
+    renderChatMessages();
+    renderMaterialSelect();
+    updateAIContextBadge();
+    renderCardList();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
+    refreshStorageHint();
+    closeModal();
+    toast(`已彻底删除「${target.title}」及所有关联记忆`);
+  };
+
+  function initMemoryBar() {
+    $('#activeMaterialSelect').addEventListener('change', (e) => {
+      if (e.target.value) switchToMaterial(e.target.value);
+    });
+
+    $('#openMemoryModal').addEventListener('click', () => {
+      const list = getMaterials();
+      const cards = getCards();
+      const glossary = getGlossary();
+      if (!list.length) {
+        openModal('回看记忆', '<p class="placeholder">还没有已保存的章节记忆。</p>', null);
+        return;
+      }
+      const html = list.map((m) => {
+        const cCnt = cards.filter((c) => c.materialId === m.id).length;
+        const gCnt = glossary.filter((g) => g.materialId === m.id).length;
+        const typeLabel = m.sourceType === 'transcript' ? '逐字稿整理' : '教材梳理';
+        return `
+          <div style="border:1px solid #dde6ef;border-radius:10px;padding:10px 12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-weight:600;color:#135a91;word-break:break-all;">${escapeHtml(m.title)}</div>
+              <div style="font-size:12px;color:#6b7a8d;">${typeLabel} · 闪卡 ${cCnt} 张 · 术语 ${gCnt} 条</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="btn ghost small-btn" onclick="selectMaterialFromModal('${m.id}')">调用</button>
+              <button class="btn ghost small-btn danger-text" onclick="deleteMaterialCascade('${m.id}')">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      openModal('回看记忆（删除会同步清空关联闪卡与术语）', html, null);
+    });
+
+    $('#exportAllMemoryBtn').addEventListener('click', () => {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        materials: getMaterials(),
+        activeMaterialId: getActiveMaterialId(),
+        cards: getCards(),
+        glossary: getGlossary(),
+        chatSessions: getChatSessions(),
+        reviewCfg: getReviewCfg(),
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `医学复习助手_记忆备份_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('已导出记忆备份 JSON');
+    });
+  }
+
+  /* ======================================================================
      标签切换
      ====================================================================== */
   $$('.tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      switchToTab(btn.dataset.tab);
-      if (btn.dataset.tab === 'qa') {
-        syncNotesToQAIfEmpty();
-      }
-    });
+    btn.addEventListener('click', () => switchToTab(btn.dataset.tab));
   });
 
   /* ======================================================================
@@ -167,7 +426,7 @@
     $('#saveSettings').addEventListener('click', saveSettings);
     $('#testSettings').addEventListener('click', testConnection);
     $('#clearAll').addEventListener('click', () => {
-      if (confirm('确定清空本机保存的所有数据？包括 Key、闪卡、术语表、复习配置。此操作不可撤销。')) {
+      if (confirm('确定清空本机保存的所有数据？包括 Key、记忆、闪卡、术语表、对话记录。此操作不可撤销。')) {
         localStorage.clear();
         location.reload();
       }
@@ -222,52 +481,50 @@
   }
 
   /* ======================================================================
-     教材梳理（整理后顺承到 AI 问答）
+     教材 / 逐字稿梳理
      ====================================================================== */
-  let latestOrganizedNoteMd = '';
-
-  function applyOrganizedTextToQA(mdText, showToast = false) {
-    if (!mdText) return;
-    latestOrganizedNoteMd = mdText;
-    $('#qaInput').value = mdText;
-    renderMarkdown($('#qaContent'), mdText);
-    $('#qaExport').disabled = false;
-    if (showToast) toast('已将梳理内容顺承至 AI 问答');
-  }
-
-  function syncNotesToQAIfEmpty() {
-    if (!latestOrganizedNoteMd) return;
-    if (!$('#qaInput').value.trim()) {
-      $('#qaInput').value = latestOrganizedNoteMd;
-    }
-    const qaContentEl = $('#qaContent');
-    if (qaContentEl.querySelector('.placeholder')) {
-      renderMarkdown(qaContentEl, latestOrganizedNoteMd);
-      $('#qaExport').disabled = false;
-    }
+  function stripGlossarySectionFromMarkdown(md) {
+    if (!md) return '';
+    // 移除「## 英文名词」或「### 英文名词」及之后的表格段落
+    return md.replace(/\n{1,2}#{2,3}\s*(?:英文名词|专业术语表|术语归纳)[\s\S]*$/i, '').trim();
   }
 
   function initNotes() {
     $('#notesRun').addEventListener('click', async () => {
       if (!ensureConfigured()) return;
       const src = $('#notesInput').value.trim();
-      if (!src) return toast('请先粘贴教材内容');
-      const withEn = $('#notesEnglish').checked;
+      if (!src) return toast('请先粘贴教材内容或录音逐字稿');
 
-      let sys = '你是一位资深医学教师，擅长帮学生梳理重点、辅助记忆。请用简体中文、Markdown 格式输出，结构清晰。';
+      const withEn = $('#notesEnglish').checked;
+      const sourceType = $('#notesSourceType').value;
+      const customTitle = $('#notesChapterTitle').value.trim();
+
+      let sys =
+        '你是一位资深医学教师与学科助教。请用简体中文、规范 Markdown 输出结构化复习笔记。\n' +
+        '【核心要求】\n' +
+        '1. 直接输出笔记正文，不要输出“好的”“没问题”等客套前缀。\n' +
+        '2. 若输入是课堂录音逐字稿，务必先清洗口语废话（嗯、啊、那个、重复口头禅）并结合医学语境修复同音识别错字，将零散口语整合成逻辑通顺、段落完整的严谨讲义，保留具体机理、数值、案例与考点细节，不可过度干瘪概括。\n' +
+        '3. 合理使用分级标题（###、####）、加粗与对比表格，涉及公式使用规范 LaTeX（$...$）。';
+
       let prompt =
-        '请阅读下面的医学教材内容，帮我做复习笔记，包含：\n' +
-        '1. 【重点提炼】分层级列出核心知识点；如整段都重要就如实说明并保留全部要点。\n' +
-        '2. 【易混/易错点】提醒容易混淆或考点陷阱。\n' +
-        '3. 【记忆方法】针对难记的点，给出口诀、联想、对比表格等具体记忆技巧。\n';
+        (sourceType === 'transcript'
+          ? '下面是一段课堂录音转写逐字稿，请帮我清洗噪音并整理成高质量医学复习笔记：\n'
+          : '请阅读下面的医学教材内容，帮我做高质量复习笔记：\n') +
+        '1. 【核心章节标题】第一行用 `### 章节主题名` 给出精准章节名。\n' +
+        '2. 【重点精讲】按知识逻辑分层级梳理核心概念、病因/机制、临床表现、诊断与治疗原则。\n' +
+        '3. 【易混与考点陷阱】指出常考细节、鉴别要点与容易混淆之处。\n' +
+        '4. 【记忆口诀与联想】给出实用的记忆方法或对比表。\n';
+
       if (withEn) {
         prompt +=
-          '4. 【英文名词归纳与分析】在笔记最后单独一节，标题写作「## 英文名词」，' +
-          '用 Markdown 表格列出，表头为 |英文|中文|说明/记忆点|，覆盖文中出现的重要英文/拉丁术语、缩写。\n';
+          '5. 【英文名词归纳】在笔记最后单独一节，标题严格写作 `## 英文名词`，' +
+          '用 Markdown 表格列出，表头为 `|英文|中文|说明/记忆点|`。\n';
       }
-      prompt += '\n教材内容如下：\n"""\n' + src + '\n"""';
+      prompt += '\n待整理文本如下：\n"""\n' + src + '\n"""';
 
-      const btn = $('#notesRun'); btn.disabled = true; btn.textContent = '生成中…';
+      const btn = $('#notesRun');
+      btn.disabled = true;
+      btn.textContent = '整理中…';
       try {
         const md = await chatToElement($('#notesOutput'), [
           { role: 'system', content: sys },
@@ -276,30 +533,61 @@
         $('#notesExport').disabled = false;
         $('#notesActions').style.display = 'flex';
         $('#notesToGlossary').style.display = withEn ? 'inline-block' : 'none';
-        // 自动顺承到 AI 问答，无需重新粘贴整理
-        applyOrganizedTextToQA(md, false);
-        upsertCurrentMaterial({ title: src.slice(0, 24), rawInput: src, organizedMd: md });
+
+        // 保存为一条新的章节记忆（若当前输入框内容与当前记忆不同则新建一条，避免覆盖旧章节）
+        const curMat = getActiveMaterial();
+        const isDifferentDoc = !curMat || (curMat.rawInput || '').trim() !== src;
+        const savedMat = upsertCurrentMaterial({
+          customTitle,
+          sourceType,
+          rawInput: src,
+          organizedMd: md,
+          createNew: isDifferentDoc,
+        });
+        if (!customTitle) {
+          $('#notesChapterTitle').value = savedMat.title;
+        }
+        toast('笔记已生成并同步至 AI 助教');
       } catch (err) {
         $('#notesOutput').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
       } finally {
-        btn.disabled = false; btn.textContent = '生成笔记';
+        btn.disabled = false;
+        btn.textContent = '生成笔记';
       }
     });
 
-    $('#notesExport').addEventListener('click', () =>
-      exportPDF($('#notesOutput'), '教材复习笔记'));
+    $('#notesExport').addEventListener('click', () => {
+      const title = $('#notesChapterTitle').value.trim() || '教材复习笔记';
+      exportPDF($('#notesOutput'), title);
+    });
 
-    $('#notesToCards').addEventListener('click', () =>
-      generateCardsFrom(latestOrganizedNoteMd || $('#notesInput').value.trim()));
+    $('#notesToCards').addEventListener('click', () => {
+      const cur = getActiveMaterial();
+      generateCardsFrom(cur?.organizedMd || $('#notesInput').value.trim());
+    });
 
-    $('#notesToGlossary').addEventListener('click', () =>
-      extractGlossaryFrom(latestOrganizedNoteMd || $('#notesInput').value.trim()));
+    $('#notesToGlossary').addEventListener('click', () => {
+      const cur = getActiveMaterial();
+      extractGlossaryFrom(cur?.organizedMd || $('#notesInput').value.trim());
+    });
 
-    $('#notesToQA').addEventListener('click', () => {
-      const text = latestOrganizedNoteMd || $('#notesInput').value.trim();
-      if (!text) return toast('暂无可顺承的梳理内容');
-      applyOrganizedTextToQA(text, true);
-      switchToTab('qa');
+    $('#notesRemoveGlossarySection').addEventListener('click', () => {
+      const cur = getActiveMaterial();
+      if (!cur || !cur.organizedMd) return toast('当前没有已整理的笔记');
+      const cleaned = stripGlossarySectionFromMarkdown(cur.organizedMd);
+      cur.organizedMd = cleaned;
+      saveMaterials(getMaterials());
+      renderMarkdown($('#notesOutput'), cleaned);
+      toast('已从笔记正文中移除术语表段落');
+    });
+
+    $('#notesClearAll').addEventListener('click', () => {
+      if (!confirm('确定清空当前教材梳理输入与输出区吗？')) return;
+      $('#notesChapterTitle').value = '';
+      $('#notesInput').value = '';
+      $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
+      $('#notesExport').disabled = true;
+      $('#notesActions').style.display = 'none';
     });
   }
 
@@ -338,128 +626,318 @@
 
     $('#examExport').addEventListener('click', () =>
       exportPDF($('#examOutput'), '真题分析与模拟题'));
+
+    $('#examClearAll').addEventListener('click', () => {
+      if (!confirm('确定清空真题模拟的输入与输出吗？')) return;
+      $('#examInput').value = '';
+      $('#examOutput').innerHTML = '<p class="placeholder">出题规律分析与模拟题会显示在这里。</p>';
+      $('#examExport').disabled = true;
+    });
   }
 
   /* ======================================================================
-     AI 问答
+     全局右侧 AI 问答侧栏（可折叠、多会话记忆、自动带入当前教材、全站划词提问）
      ====================================================================== */
-  function initQA() {
-    $('#qaFormat').addEventListener('click', async () => {
-      if (!ensureConfigured()) return;
-      const src = $('#qaInput').value.trim();
-      if (!src) return toast('请先粘贴内容');
-      const btn = $('#qaFormat'); btn.disabled = true; btn.textContent = '整理中…';
-      try {
-        const formatted = await chatToElement($('#qaContent'), [
-          { role: 'system', content: '你是排版助手，只对内容做结构化整理，不增删知识、不做点评。' },
-          { role: 'user', content: '请把下面的内容重新排版成清晰易读的 Markdown（合理分段、加小标题、要点用列表、保留原意），直接输出整理后的正文：\n\n"""\n' + src + '\n"""' },
-        ]);
-        latestOrganizedNoteMd = formatted;
-        $('#qaExport').disabled = false;
-      } catch (err) {
-        $('#qaContent').innerHTML = `<p style="color:#d05a55">出错：${err.message}</p>`;
-      } finally {
-        btn.disabled = false; btn.textContent = '排版整理';
-      }
-    });
+  const QA_ENGINE_SYSTEM_PROMPT =
+    '你是一个严谨、清晰、高效率的医学学习与研究助手。\n' +
+    '1. 直接回答：不要输出“好的”“没问题”“以下是回答”等客套前缀，直接切入核心内容。\n' +
+    '2. 忠于材料：优先依据用户提供的参考材料与引用片段作答；材料中未提及的事实不要捏造，如需补充医学常识或推理，请明确说明。\n' +
+    '3. 表达清晰：使用完整的段落组织论证，适度搭配加粗、列表或表格；涉及数学或科学符号时使用规范的 LaTeX（行内 `$...$`，行间 `$$...$$`）。\n' +
+    '4. 过滤噪音：忽略参考文本中明显的识别错字、无关页眉或杂乱符号，按真实语境理解。';
 
-    $('#qaSyncFromNotes').addEventListener('click', () => {
-      if (!latestOrganizedNoteMd) return toast('「教材梳理」中还没有已生成的笔记');
-      applyOrganizedTextToQA(latestOrganizedNoteMd, true);
-    });
+  let pendingSelectionQuote = '';
 
-    $('#qaAsk').addEventListener('click', () => askQuestion($('#qaAskInput').value.trim(), ''));
-    $('#qaAskInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') askQuestion($('#qaAskInput').value.trim(), '');
-    });
+  function getChatSessions() { return store.get('aiChatSessions', []); }
+  function saveChatSessions(list) {
+    try {
+      store.set('aiChatSessions', list);
+      refreshStorageHint();
+    } catch {
+      toast('存储已满，请先清理部分旧对话或导出备份');
+    }
+  }
+  function getActiveChatSessionId() { return store.get('activeChatSessionId', ''); }
+  function setActiveChatSessionId(id) { store.set('activeChatSessionId', id || ''); }
 
-    $('#qaExport').addEventListener('click', () => {
-      const wrap = document.createElement('div');
-      wrap.className = 'md';
-      wrap.innerHTML = '<h1>整理内容</h1>' + $('#qaContent').innerHTML +
-        '<h1>问答记录</h1>' + $('#qaLog').innerHTML;
-      exportPDF(wrap, 'AI问答记录');
-    });
-
-    initSelectionAsk();
+  function createNewChatSession(title = '') {
+    const list = getChatSessions();
+    const curMat = getActiveMaterial();
+    const now = Date.now();
+    const session = {
+      id: 'chat_' + now + '_' + Math.random().toString(36).slice(2, 6),
+      title: title || (curMat ? `${curMat.title} · 对话` : `新对话 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`),
+      materialId: curMat ? curMat.id : '',
+      messages: [],
+      createdAt: now,
+    };
+    list.unshift(session);
+    saveChatSessions(list);
+    setActiveChatSessionId(session.id);
+    renderChatSessionSelect();
+    renderChatMessages();
+    return session;
   }
 
-  async function askQuestion(question, context) {
-    if (!question) return toast('请输入问题');
-    if (!ensureConfigured()) return;
-    $('#qaAskInput').value = '';
+  function ensureActiveChatSession() {
+    let list = getChatSessions();
+    if (!list.length) {
+      return createNewChatSession();
+    }
+    const id = getActiveChatSessionId();
+    const found = list.find((s) => s.id === id);
+    if (!found) {
+      setActiveChatSessionId(list[0].id);
+      return list[0];
+    }
+    return found;
+  }
 
-    const item = document.createElement('div');
-    item.className = 'qa-item';
-    const q = document.createElement('div');
-    q.className = 'qa-q';
-    q.innerHTML = escapeHtml(question) + (context ? `<span class="ctx">针对选中：“${escapeHtml(context.slice(0, 80))}${context.length > 80 ? '…' : ''}”</span>` : '');
-    const a = document.createElement('div');
-    a.className = 'qa-a';
-    item.appendChild(q); item.appendChild(a);
-    $('#qaLog').prepend(item);
-    $('#qaExport').disabled = false;
+  function updateAIContextBadge() {
+    const badge = $('#aiContextBadge');
+    if (!badge) return;
+    const mat = getActiveMaterial();
+    badge.textContent = mat ? `参考教材：${mat.title.slice(0, 18)}` : '未关联教材（通用问答）';
+  }
 
-    const messages = [
-      { role: 'system', content: '你是严谨的医学学习助手，回答准确、条理清晰，用简体中文和 Markdown。' },
-    ];
-    if (context) messages.push({ role: 'user', content: '以下是我正在看的一段内容，供你参考：\n"""\n' + context + '\n"""' });
-    messages.push({ role: 'user', content: question });
+  function renderChatSessionSelect() {
+    const sel = $('#aiSessionSelect');
+    if (!sel) return;
+    const list = getChatSessions();
+    const activeId = getActiveChatSessionId();
+    sel.innerHTML = '';
+    list.forEach((s) => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = s.title;
+      if (s.id === activeId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
 
-    try {
-      await chatToElement(a, messages);
-    } catch (err) {
-      a.innerHTML = `<span style="color:#d05a55">出错：${err.message}</span>`;
+  function renderChatMessages() {
+    const box = $('#aiChatMessages');
+    if (!box) return;
+    const session = ensureActiveChatSession();
+    box.innerHTML = '';
+    if (!session.messages.length) {
+      box.innerHTML = '<p class="placeholder" style="font-size:13px;">在页面任意位置划选文字，或直接在下方输入问题开始交流。</p>';
+      return;
+    }
+    session.messages.forEach((m) => {
+      const div = document.createElement('div');
+      div.className = `ai-msg ${m.role}`;
+      if (m.role === 'user') {
+        div.innerHTML =
+          (m.quote ? `<div class="ai-msg-quote">引用：${escapeHtml(m.quote.slice(0, 90))}${m.quote.length > 90 ? '…' : ''}</div>` : '') +
+          `<div>${escapeHtml(m.content)}</div>`;
+      } else {
+        renderMarkdown(div, m.content);
+      }
+      box.appendChild(div);
+    });
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setSidebarQuote(text) {
+    pendingSelectionQuote = (text || '').trim();
+    const box = $('#aiSelectedQuote');
+    if (!pendingSelectionQuote) {
+      box.style.display = 'none';
+      $('#aiQuoteText').textContent = '';
+      return;
+    }
+    $('#aiQuoteText').textContent = pendingSelectionQuote.slice(0, 160) + (pendingSelectionQuote.length > 160 ? '…' : '');
+    box.style.display = 'block';
+  }
+
+  function expandAISidebar() {
+    const sidebar = $('#aiSidebar');
+    if (sidebar.classList.contains('collapsed')) {
+      sidebar.classList.remove('collapsed');
+      store.set('aiSidebarCollapsed', false);
     }
   }
 
-  function initSelectionAsk() {
+  async function sendSidebarMessage(customQuestion) {
+    const inputEl = $('#aiSidebarInput');
+    const question = (typeof customQuestion === 'string' ? customQuestion : inputEl.value).trim();
+    if (!question && !pendingSelectionQuote) return toast('请输入问题');
+    if (!ensureConfigured()) return;
+
+    expandAISidebar();
+    const finalQuestion = question || '请详细解释这段选中的内容，并指出复习重点。';
+    const quote = pendingSelectionQuote;
+
+    inputEl.value = '';
+    setSidebarQuote('');
+
+    const session = ensureActiveChatSession();
+    if (!session.messages.length) {
+      session.title = finalQuestion.slice(0, 22);
+    }
+    session.messages.push({ role: 'user', content: finalQuestion, quote });
+    saveChatSessions(getChatSessions());
+    renderChatSessionSelect();
+    renderChatMessages();
+
+    // 渲染流式回复气泡
+    const box = $('#aiChatMessages');
+    const aiBubble = document.createElement('div');
+    aiBubble.className = 'ai-msg assistant typing-cursor';
+    box.appendChild(aiBubble);
+    box.scrollTop = box.scrollHeight;
+
+    const apiMessages = [{ role: 'system', content: QA_ENGINE_SYSTEM_PROMPT }];
+    const useCtx = $('#aiUseMaterialCtx')?.checked;
+    const mat = getActiveMaterial();
+    if (useCtx && mat && (mat.organizedMd || mat.rawInput)) {
+      const refText = (mat.organizedMd || mat.rawInput).slice(0, 28000);
+      apiMessages.push({
+        role: 'user',
+        content: `【当前章节参考材料：${mat.title}】\n${refText}`,
+      });
+      apiMessages.push({
+        role: 'assistant',
+        content: '已阅读上述参考材料，请直接提问。',
+      });
+    }
+
+    // 带入最近 8 条对话记忆
+    const recent = session.messages.slice(-9, -1);
+    recent.forEach((m) => {
+      const contentWithQuote = m.quote ? `【引用片段】\n${m.quote}\n\n【问题】\n${m.content}` : m.content;
+      apiMessages.push({ role: m.role, content: contentWithQuote });
+    });
+
+    const currentUserPayload = quote
+      ? `【选中片段】\n${quote}\n\n【问题】\n${finalQuestion}`
+      : finalQuestion;
+    apiMessages.push({ role: 'user', content: currentUserPayload });
+
+    const sendBtn = $('#aiSidebarSend');
+    sendBtn.disabled = true;
+    try {
+      const reply = await chat(apiMessages, {
+        temperature: 0.3,
+        onToken: (_, full) => {
+          aiBubble.textContent = full;
+          box.scrollTop = box.scrollHeight;
+        },
+      });
+      aiBubble.classList.remove('typing-cursor');
+      renderMarkdown(aiBubble, reply);
+      session.messages.push({ role: 'assistant', content: reply });
+      saveChatSessions(getChatSessions());
+      box.scrollTop = box.scrollHeight;
+    } catch (err) {
+      aiBubble.classList.remove('typing-cursor');
+      aiBubble.innerHTML = `<span style="color:#d05a55">出错：${escapeHtml(err.message)}</span>`;
+    } finally {
+      sendBtn.disabled = false;
+    }
+  }
+
+  function initGlobalAISidebar() {
+    const collapsed = store.get('aiSidebarCollapsed', false);
+    if (collapsed) $('#aiSidebar').classList.add('collapsed');
+
+    $('#toggleAiDrawerBtn').addEventListener('click', () => {
+      const sidebar = $('#aiSidebar');
+      const next = !sidebar.classList.contains('collapsed');
+      sidebar.classList.toggle('collapsed', next);
+      store.set('aiSidebarCollapsed', next);
+    });
+
+    $('#aiCollapseBtn').addEventListener('click', () => {
+      $('#aiSidebar').classList.add('collapsed');
+      store.set('aiSidebarCollapsed', true);
+    });
+
+    $('#aiNewChatBtn').addEventListener('click', () => {
+      createNewChatSession();
+      toast('已开启新对话');
+    });
+
+    $('#aiSessionSelect').addEventListener('change', (e) => {
+      setActiveChatSessionId(e.target.value);
+      renderChatMessages();
+    });
+
+    $('#aiDeleteSessionBtn').addEventListener('click', () => {
+      const list = getChatSessions();
+      const curId = getActiveChatSessionId();
+      if (!list.length) return;
+      const next = list.filter((s) => s.id !== curId);
+      saveChatSessions(next);
+      ensureActiveChatSession();
+      renderChatSessionSelect();
+      renderChatMessages();
+      toast('已删除该条对话');
+    });
+
+    $('#aiClearQuoteBtn').addEventListener('click', () => setSidebarQuote(''));
+    $('#aiSidebarSend').addEventListener('click', () => sendSidebarMessage());
+    $('#aiSidebarInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendSidebarMessage();
+      }
+    });
+
+    ensureActiveChatSession();
+    renderChatSessionSelect();
+    renderChatMessages();
+    updateAIContextBadge();
+    initGlobalSelectionAsk();
+  }
+
+  // 全站全局划词提问（任何位置选中文字均可直接向右侧 AI 助教提问）
+  function initGlobalSelectionAsk() {
     const askBtn = $('#selectionAskBtn');
-    let selectedText = '';
+    let lastSelected = '';
 
     document.addEventListener('mouseup', (e) => {
       if (e.target === askBtn) return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
+        askBtn.style.display = 'none';
+        return;
+      }
       const sel = window.getSelection();
       const text = sel ? sel.toString().trim() : '';
-      const container = $('#qaContent');
-      if (text && sel.rangeCount && container.contains(sel.anchorNode)) {
-        selectedText = text;
+      if (text && text.length >= 2 && sel.rangeCount) {
+        lastSelected = text;
         const rect = sel.getRangeAt(0).getBoundingClientRect();
         askBtn.style.display = 'block';
-        askBtn.style.top = (window.scrollY + rect.top - 40) + 'px';
-        askBtn.style.left = (window.scrollX + rect.left) + 'px';
-      } else if (e.target !== askBtn) {
+        askBtn.style.top = Math.max(10, window.scrollY + rect.top - 40) + 'px';
+        askBtn.style.left = Math.min(window.innerWidth - 140, Math.max(12, window.scrollX + rect.left)) + 'px';
+      } else {
         askBtn.style.display = 'none';
       }
     });
 
     askBtn.addEventListener('click', () => {
       askBtn.style.display = 'none';
-      const ctx = selectedText;
-      openModal('针对选中内容提问', `<p style="font-size:13px;color:#6b7a8d;margin:0 0 8px">选中：“${escapeHtml(ctx.slice(0, 120))}${ctx.length > 120 ? '…' : ''}”</p>
-        <textarea id="modalAsk" rows="3" placeholder="想问什么？留空则默认为「请解释这段内容」"></textarea>`,
-        () => {
-          const question = ($('#modalAsk').value.trim()) || '请详细解释这段内容。';
-          askQuestion(question, ctx);
-        });
-      setTimeout(() => $('#modalAsk')?.focus(), 50);
+      if (!lastSelected) return;
+      expandAISidebar();
+      setSidebarQuote(lastSelected);
+      $('#aiSidebarInput').focus();
+      toast('已引用选中内容，输入问题或直接按回车提问');
     });
   }
 
   /* ======================================================================
-     闪卡（艾宾浩斯比例 / 强制固定时间 + 独立复习视图 + 终止复习）
+     闪卡（艾宾浩斯比例 / 强制固定时间 + 独立复习聚焦 + 终止复习）
      ====================================================================== */
-  // 艾宾浩斯经典阶段倍率（以“忘记”初始基准分钟数 baseMinutes 为 1 倍）
-  // 对应典型节点：1x(10m), 3x(30m), 72x(12h), 144x(1d), 288x(2d), 576x(4d), 1008x(7d), 2160x(15d)
   const EBBINGHAUS_RATIOS = [1, 3, 72, 144, 288, 576, 1008, 2160];
 
   const DEFAULT_REVIEW_CFG = {
-    mode: 'ebbinghaus',     // 'ebbinghaus'（艾宾浩斯比例） | 'fixed'（强制固定时间）
-    baseMinutes: 10,        // 艾宾浩斯模式下“忘记”/初始基准分钟数（如 10 分钟）
-    ebbinghausFuzzyRatio: 0.6, // 艾宾浩斯模式下“模糊”相对于当前认识/基准的倍率
-    fixedForgetMin: 10,     // 强制固定时间：忘记（分钟）
-    fixedFuzzyMin: 30,      // 强制固定时间：模糊（分钟）
-    fixedKnowMin: 1440,     // 强制固定时间：认识（分钟，默认 1440 = 1天）
+    mode: 'ebbinghaus',
+    baseMinutes: 10,
+    ebbinghausFuzzyRatio: 0.6,
+    fixedForgetMin: 10,
+    fixedFuzzyMin: 30,
+    fixedKnowMin: 1440,
   };
 
   function getReviewCfg() {
@@ -486,7 +964,6 @@
     return `${Number(days.toFixed(1))} 天后`;
   }
 
-  // 根据评分 q (0=忘记, 3=模糊, 5=认识) 计算下次复习间隔（分钟）
   function computeNextIntervalMinutes(card, q) {
     const cfg = getReviewCfg();
     const step = Math.max(0, Number(card.step || 0));
@@ -497,22 +974,23 @@
       return Math.max(1, Number(cfg.fixedKnowMin) || 1440);
     }
 
-    // 艾宾浩斯比例模式：按 baseMinutes 等比缩放
     const base = Math.max(1, Number(cfg.baseMinutes) || 10);
-    if (q === 0) {
-      return base;
-    }
-    if (q === 3) {
-      const ratio = EBBINGHAUS_RATIOS[Math.min(step, EBBINGHAUS_RATIOS.length - 1)];
-      return Math.max(base, Math.round(base * ratio * (Number(cfg.ebbinghausFuzzyRatio) || 0.6)));
-    }
-    // q === 5（认识）
+    if (q === 0) return base;
     const ratio = EBBINGHAUS_RATIOS[Math.min(step, EBBINGHAUS_RATIOS.length - 1)];
+    if (q === 3) return Math.max(base, Math.round(base * ratio * (Number(cfg.ebbinghausFuzzyRatio) || 0.6)));
     return Math.max(base, Math.round(base * ratio));
   }
 
   function getCards() { return store.get('cards', []); }
-  function saveCards(c) { store.set('cards', c); }
+  function saveCards(c) { store.set('cards', c); refreshStorageHint(); }
+
+  function getVisibleCards() {
+    const all = getCards();
+    const showAll = $('#cardsShowAllMaterials')?.checked;
+    const mat = getActiveMaterial();
+    if (showAll || !mat) return all;
+    return all.filter((c) => c.materialId === mat.id);
+  }
 
   let reviewQueue = [];
   let currentCard = null;
@@ -523,6 +1001,7 @@
   function initCards() {
     updateReviewModeBadge();
     renderCardList();
+    $('#cardsShowAllMaterials').addEventListener('change', renderCardList);
     $('#cardsStart').addEventListener('click', startReview);
     $('#cardsStop').addEventListener('click', () => stopReview('已终止复习，当前进度已保存'));
     $('#cardsIntervalCfg').addEventListener('click', openReviewConfigModal);
@@ -536,6 +1015,16 @@
         });
     });
     $('#cardsExport').addEventListener('click', exportCardsPDF);
+    $('#cardsClearAll').addEventListener('click', () => {
+      const showAll = $('#cardsShowAllMaterials').checked;
+      const mat = getActiveMaterial();
+      const tip = showAll || !mat ? '确定清空全部闪卡吗？' : `确定清空章节「${mat.title}」下的闪卡吗？`;
+      if (!confirm(tip)) return;
+      if (showAll || !mat) saveCards([]);
+      else saveCards(getCards().filter((c) => c.materialId !== mat.id));
+      renderCardList();
+      toast('已清空闪卡');
+    });
     $('#cardFlip').addEventListener('click', flipCard);
     $('#flashcard').addEventListener('click', flipCard);
     $$('#gradeControls .btn').forEach((b) =>
@@ -556,12 +1045,11 @@
         <div class="modal-form-row">
           <label>初始/“忘记”基准间隔（分钟）</label>
           <input type="number" id="cfgBaseMinutes" min="1" value="${cfg.baseMinutes}" />
-          <small>例如填 10，则后续阶段按艾宾浩斯比例自动换算（10m → 30m → 12h → 1d → 2d → 4d → 7d → 15d）。</small>
+          <small>例如填 10，则后续阶段按艾宾浩斯比例等比换算（10m → 30m → 12h → 1d → 2d → 4d → 7d → 15d）。</small>
         </div>
         <div class="modal-form-row">
           <label>“模糊”相对倍率</label>
           <input type="number" id="cfgFuzzyRatio" min="0.1" max="2" step="0.1" value="${cfg.ebbinghausFuzzyRatio}" />
-          <small>默认 0.6，表示“模糊”间隔约为当前艾宾浩斯节点的 0.6 倍。</small>
         </div>
       </div>
       <div id="cfgFixedBox" style="display:${cfg.mode === 'fixed' ? 'block' : 'none'}">
@@ -579,9 +1067,8 @@
         </div>
       </div>
     `, () => {
-      const mode = $('#cfgReviewMode').value;
       saveReviewCfg({
-        mode,
+        mode: $('#cfgReviewMode').value,
         baseMinutes: Math.max(1, parseInt($('#cfgBaseMinutes').value, 10) || 10),
         ebbinghausFuzzyRatio: Math.max(0.1, parseFloat($('#cfgFuzzyRatio').value) || 0.6),
         fixedForgetMin: Math.max(1, parseInt($('#cfgFixedForget').value, 10) || 10),
@@ -603,8 +1090,10 @@
   function addCards(arr) {
     const cards = getCards();
     const now = Date.now();
+    const mid = getActiveMaterial()?.id || '';
     arr.forEach((c) => cards.push({
       id: 'c' + now + Math.random().toString(36).slice(2, 7),
+      materialId: c.materialId || mid,
       front: c.front,
       back: c.back,
       step: 0,
@@ -617,12 +1106,12 @@
   }
 
   function renderCardList() {
-    const cards = getCards();
+    const visible = getVisibleCards();
     const now = Date.now();
-    const dueCount = cards.filter((c) => (c.due || 0) <= now).length;
-    $('#cardsTotal').textContent = cards.length;
+    const dueCount = visible.filter((c) => (c.due || 0) <= now).length;
+    $('#cardsTotal').textContent = visible.length;
     $('#cardsDue').textContent = '待复习 ' + dueCount;
-    $('#cardsExport').disabled = cards.length === 0;
+    $('#cardsExport').disabled = visible.length === 0;
 
     const wrap = $('#cardList');
     if (isReviewing) {
@@ -631,12 +1120,12 @@
     }
     wrap.style.display = 'block';
 
-    if (!cards.length) {
-      wrap.innerHTML = '<p class="placeholder">还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>';
+    if (!visible.length) {
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有闪卡。可在「教材梳理」里一键生成，或手动添加。</p>';
       return;
     }
     wrap.innerHTML = '';
-    cards.forEach((c) => {
+    visible.forEach((c) => {
       const dueDiffMin = Math.round(((c.due || now) - now) / 60000);
       const dueTag = dueDiffMin <= 0 ? '现在到期' : `${formatMinutesHuman(dueDiffMin)}到期`;
       const row = document.createElement('div');
@@ -654,12 +1143,12 @@
   }
 
   function startReview() {
-    const cards = getCards();
-    if (!cards.length) return toast('还没有闪卡');
+    const visible = getVisibleCards();
+    if (!visible.length) return toast('当前章节还没有闪卡');
     const now = Date.now();
-    reviewQueue = cards.filter((c) => (c.due || 0) <= now);
+    reviewQueue = visible.filter((c) => (c.due || 0) <= now);
     if (!reviewQueue.length) {
-      reviewQueue = cards.slice();
+      reviewQueue = visible.slice();
     }
     sessionTotalCount = reviewQueue.length;
     sessionReviewedCount = 0;
@@ -729,11 +1218,10 @@
     }
 
     sessionReviewedCount += 1;
-    // 立即刷新外层待复习数量与列表状态
+    const visibleNow = getVisibleCards();
     const now = Date.now();
-    const dueNow = getCards().filter((c) => (c.due || 0) <= now).length;
-    $('#cardsDue').textContent = '待复习 ' + dueNow;
-    $('#cardsTotal').textContent = getCards().length;
+    $('#cardsDue').textContent = '待复习 ' + visibleNow.filter((c) => (c.due || 0) <= now).length;
+    $('#cardsTotal').textContent = visibleNow.length;
 
     toast(`已标记「${labelMap[q] || '已评'}」· ${formatMinutesHuman(intervalMin)}复习`);
     nextCard();
@@ -758,7 +1246,7 @@
   }
 
   function exportCardsPDF() {
-    const cards = getCards();
+    const cards = getVisibleCards();
     const wrap = document.createElement('div');
     wrap.className = 'md';
     let html = '<h1>闪卡列表</h1><table><thead><tr><th>正面</th><th>背面</th></tr></thead><tbody>';
@@ -769,14 +1257,23 @@
   }
 
   /* ======================================================================
-     术语表
+     术语表（按当前章节匹配 + 导入后可选清除笔记中的术语段）
      ====================================================================== */
   function getGlossary() { return store.get('glossary', []); }
-  function saveGlossary(g) { store.set('glossary', g); }
+  function saveGlossary(g) { store.set('glossary', g); refreshStorageHint(); }
+
+  function getVisibleGlossary() {
+    const all = getGlossary();
+    const showAll = $('#glossaryShowAllMaterials')?.checked;
+    const mat = getActiveMaterial();
+    if (showAll || !mat) return all;
+    return all.filter((x) => x.materialId === mat.id);
+  }
 
   function initGlossary() {
     renderGlossary();
     $('#glossarySearch').addEventListener('input', () => renderGlossary($('#glossarySearch').value.trim()));
+    $('#glossaryShowAllMaterials').addEventListener('change', () => renderGlossary($('#glossarySearch').value.trim()));
     $('#glossaryAdd').addEventListener('click', () => {
       openModal('添加术语', `<input id="mEn" placeholder="英文" />
         <input id="mZh" placeholder="中文" />
@@ -793,53 +1290,73 @@
       wrap.innerHTML = '<h1>术语表</h1>' + $('#glossaryTableWrap').innerHTML.replace(/<button[^>]*>.*?<\/button>/g, '');
       exportPDF(wrap, '术语表');
     });
+    $('#glossaryClearAll').addEventListener('click', () => {
+      const showAll = $('#glossaryShowAllMaterials').checked;
+      const mat = getActiveMaterial();
+      const tip = showAll || !mat ? '确定清空全部术语吗？' : `确定清空章节「${mat.title}」下的术语吗？`;
+      if (!confirm(tip)) return;
+      if (showAll || !mat) saveGlossary([]);
+      else saveGlossary(getGlossary().filter((x) => x.materialId !== mat.id));
+      renderGlossary($('#glossarySearch').value.trim());
+      toast('已清空术语表');
+    });
   }
 
   function addGlossary(arr) {
     const g = getGlossary();
-    const existing = new Set(g.map((x) => x.en.toLowerCase()));
+    const mid = getActiveMaterial()?.id || '';
+    const existing = new Set(
+      g.filter((x) => (x.materialId || '') === mid).map((x) => x.en.toLowerCase())
+    );
     let added = 0;
     arr.forEach((x) => {
       if (x.en && !existing.has(x.en.toLowerCase())) {
-        g.push({ en: x.en, zh: x.zh || '', note: x.note || '' });
-        existing.add(x.en.toLowerCase()); added++;
+        g.push({
+          materialId: x.materialId || mid,
+          en: x.en,
+          zh: x.zh || '',
+          note: x.note || '',
+        });
+        existing.add(x.en.toLowerCase());
+        added++;
       }
     });
     saveGlossary(g);
-    renderGlossary();
+    renderGlossary($('#glossarySearch')?.value.trim() || '');
     toast(`术语表新增 ${added} 条`);
   }
 
   function renderGlossary(filter = '') {
-    const g = getGlossary();
-    $('#glossaryExport').disabled = g.length === 0;
+    const visible = getVisibleGlossary();
+    $('#glossaryExport').disabled = visible.length === 0;
     const wrap = $('#glossaryTableWrap');
     const f = filter.toLowerCase();
-    const rows = g.filter((x) =>
+    const rows = visible.filter((x) =>
       !f || x.en.toLowerCase().includes(f) || x.zh.toLowerCase().includes(f));
-    if (!g.length) {
-      wrap.innerHTML = '<p class="placeholder">还没有术语。可在「教材梳理」勾选英文分析后一键导入。</p>';
+    if (!visible.length) {
+      wrap.innerHTML = '<p class="placeholder">当前章节还没有术语。可在「教材梳理」提取后一键导入。</p>';
       return;
     }
     let html = '<table class="glossary-table"><thead><tr><th>英文</th><th>中文</th><th>说明 / 记忆点</th><th></th></tr></thead><tbody>';
     rows.forEach((x) => {
       html += `<tr><td>${escapeHtml(x.en)}</td><td>${escapeHtml(x.zh)}</td><td>${escapeHtml(x.note)}</td>
-        <td><button class="del" data-en="${escapeAttr(x.en)}">删</button></td></tr>`;
+        <td><button class="del" data-en="${escapeAttr(x.en)}" data-mid="${escapeAttr(x.materialId || '')}">删</button></td></tr>`;
     });
     html += '</tbody></table>';
     wrap.innerHTML = html;
     $$('#glossaryTableWrap .del').forEach((b) => b.addEventListener('click', () => {
-      saveGlossary(getGlossary().filter((x) => x.en !== b.dataset.en));
+      saveGlossary(getGlossary().filter((x) => !(x.en === b.dataset.en && (x.materialId || '') === b.dataset.mid)));
       renderGlossary($('#glossarySearch').value.trim());
     }));
   }
 
   async function extractGlossaryFrom(src) {
-    if (!src) return toast('请先在上方粘贴教材内容');
+    if (!src) return toast('请先粘贴并整理教材内容');
     if (!ensureConfigured()) return;
     const btn = $('#notesToGlossary');
     const label = btn.textContent;
-    btn.disabled = true; btn.textContent = '提取中…';
+    btn.disabled = true;
+    btn.textContent = '提取中…';
     try {
       const txt = await chat([
         { role: 'system', content: '你输出严格的 JSON，不要任何多余文字、不要代码块标记。' },
@@ -851,6 +1368,14 @@
       const arr = extractJson(txt);
       if (Array.isArray(arr) && arr.length) {
         addGlossary(arr.filter((x) => x && x.en));
+        if ($('#notesStripGlossaryAfterImport')?.checked) {
+          const cur = getActiveMaterial();
+          if (cur && cur.organizedMd) {
+            cur.organizedMd = stripGlossarySectionFromMarkdown(cur.organizedMd);
+            saveMaterials(getMaterials());
+            renderMarkdown($('#notesOutput'), cur.organizedMd);
+          }
+        }
         switchToTab('glossary');
       } else {
         toast('这段内容里没找到英文名词');
@@ -858,7 +1383,8 @@
     } catch (err) {
       toast('提取失败：' + err.message);
     } finally {
-      btn.disabled = false; btn.textContent = label;
+      btn.disabled = false;
+      btn.textContent = label;
     }
   }
 
@@ -918,274 +1444,29 @@
   }
   function escapeAttr(s) { return escapeHtml(s).replace(/"/g, '&quot;'); }
 
-   // ------------------ 存储容量告知 & 记忆导出 ------------------
-  function estimateLocalStorageBytes() {
-    let chars = 0;
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i) || '';
-      const v = localStorage.getItem(k) || '';
-      chars += k.length + v.length;
-    }
-    return chars * 2; // UTF-16 近似字节数
-  }
-
-  function formatBytes(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
-  }
-
-  function refreshStorageHint() {
-    const el = $('#storageQuotaHint');
-    if (!el) return;
-    const used = estimateLocalStorageBytes();
-    const limit = 5 * 1024 * 1024; // 浏览器 localStorage 常见上限约 5MB
-    const pct = Math.min(100, ((used / limit) * 100).toFixed(1));
-    el.textContent = `浏览器 localStorage 已用 ${formatBytes(used)}（常见上限约 5MB，占 ${pct}%；约可存上百万字，建议定期点「导出记忆备份」防丢）`;
-  }
-
-  $('#exportAllMemoryBtn')?.addEventListener('click', () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      materials: store.get('materials', []),
-      activeMaterialId: store.get('activeMaterialId', ''),
-      cards: getCards(),
-      glossary: getGlossary(),
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `医学复习助手_记忆备份_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast('已导出记忆备份 JSON');
-  });
-
-  // ------------------ 教材记忆（匹配闪卡/术语 + 回看记忆级联删除） ------------------
-  function getMaterials() { return store.get('materials', []); }
-  function saveMaterials(list) {
-    try {
-      store.set('materials', list);
-      refreshStorageHint();
-      return true;
-    } catch {
-      toast('浏览器存储已满！请先导出备份或删除部分历史教材记忆');
-      return false;
-    }
-  }
-
-  function getActiveMaterialId() { return store.get('activeMaterialId', ''); }
-  function setActiveMaterialId(id) { store.set('activeMaterialId', id || ''); }
-  function getActiveMaterial() {
-    const list = getMaterials();
-    const id = getActiveMaterialId();
-    return list.find((m) => m.id === id) || list[0] || null;
-  }
-
-  // 保存或更新当前教材记录，并自动顺承到 AI 问答
-  function upsertCurrentMaterial({ title, rawInput, organizedMd }) {
-    const list = getMaterials();
-    let cur = list.find((m) => m.id === getActiveMaterialId());
-    const now = Date.now();
-    const cleanTitle = (
-      title ||
-      (organizedMd || '').split('\n').find((l) => l.trim()) ||
-      '未命名教材'
-    )
-      .replace(/^#+\s*/, '')
-      .trim()
-      .slice(0, 36);
-
-    if (!cur) {
-      cur = {
-        id: 'mat_' + now + '_' + Math.random().toString(36).slice(2, 6),
-        title: cleanTitle,
-        rawInput: rawInput || '',
-        organizedMd: organizedMd || '',
-        qaItems: [],
-        createdAt: now,
-      };
-      list.unshift(cur);
-    } else {
-      if (cleanTitle) cur.title = cleanTitle;
-      if (typeof rawInput === 'string') cur.rawInput = rawInput;
-      if (typeof organizedMd === 'string') cur.organizedMd = organizedMd;
-      cur.updatedAt = now;
-    }
-
-    setActiveMaterialId(cur.id);
-    saveMaterials(list);
-    applyOrganizedTextToQA(cur.organizedMd, false);
-    renderMaterialSelect();
-    renderCardList();
-    renderGlossary($('#glossarySearch')?.value.trim() || '');
-    return cur;
-  }
-   
-  function renderMaterialSelect() {
-    const sel = $('#activeMaterialSelect');
-    if (!sel) return;
-    const list = getMaterials();
-    const cur = getActiveMaterial();
-    sel.innerHTML = '';
-    if (!list.length) {
-      const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = '（暂无已保存教材）';
-      sel.appendChild(opt);
-      return;
-    }
-    list.forEach((m) => {
-      const opt = document.createElement('option');
-      opt.value = m.id;
-      opt.textContent = m.title;
-      if (cur && cur.id === m.id) opt.selected = true;
-      sel.appendChild(opt);
-    });
-  }
-
-  function switchToMaterial(id) {
-    const list = getMaterials();
-    const target = list.find((m) => m.id === id);
-    if (!target) return;
-    setActiveMaterialId(target.id);
-    $('#notesInput').value = target.rawInput || '';
-    if (target.organizedMd) {
-      renderMarkdown($('#notesOutput'), target.organizedMd);
-      $('#notesExport').disabled = false;
-      $('#notesActions').style.display = 'flex';
-    }
-    applyOrganizedTextToQA(target.organizedMd || '', false);
-    renderMaterialSelect();
-    renderCardList();
-    renderGlossary($('#glossarySearch')?.value.trim() || '');
-    toast(`已切换到教材：${target.title}`);
-  }
-
-  // 在「回看记忆」中删除某条教材时，同时删除该教材下所有部分的记忆
-  window.deleteMaterialCascade = function(materialId) {
-    const list = getMaterials();
-    const target = list.find((m) => m.id === materialId);
-    if (!target) return;
-    if (!confirm(`确定删除「${target.title}」吗？该教材关联的梳理内容、闪卡、术语将全部删除。`)) return;
-
-    saveMaterials(list.filter((m) => m.id !== materialId));
-    saveCards(getCards().filter((c) => c.materialId !== materialId));
-    saveGlossary(getGlossary().filter((g) => g.materialId !== materialId));
-
-    if (getActiveMaterialId() === materialId) {
-      const next = getMaterials()[0] || null;
-      setActiveMaterialId(next ? next.id : '');
-      $('#notesInput').value = next ? (next.rawInput || '') : '';
-      if (next && next.organizedMd) {
-        renderMarkdown($('#notesOutput'), next.organizedMd);
-        applyOrganizedTextToQA(next.organizedMd, false);
-      } else {
-        $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
-        $('#qaInput').value = '';
-        $('#qaContent').innerHTML = '<p class="placeholder">整理后的内容会显示在这里，选中文字会弹出提问按钮。</p>';
-      }
-    }
-
-    renderMaterialSelect();
-    renderCardList();
-    renderGlossary($('#glossarySearch')?.value.trim() || '');
-    closeModal();
-    toast(`已删除「${target.title}」及全部关联记忆`);
-  };
-
-  window.selectMaterialFromModal = function(id) {
-    switchToMaterial(id);
-    closeModal();
-  };
-
-  $('#activeMaterialSelect')?.addEventListener('change', (e) => {
-    if (e.target.value) switchToMaterial(e.target.value);
-  });
-
-  $('#openMemoryModal')?.addEventListener('click', () => {
-    const list = getMaterials();
-    const cards = getCards();
-    const glossary = getGlossary();
-    if (!list.length) {
-      openModal('回看记忆', '<p style="color:#6b7a8d;">还没有保存的教材记忆。</p>', null);
-      return;
-    }
-    const html = list.map((m) => {
-      const cCnt = cards.filter((c) => c.materialId === m.id).length;
-      const gCnt = glossary.filter((g) => g.materialId === m.id).length;
-      return `
-        <div style="border:1px solid #dde6ef;border-radius:8px;padding:10px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <div>
-            <div style="font-weight:600;">${escapeHtml(m.title)}</div>
-            <div style="font-size:12px;color:#6b7a8d;">闪卡 ${cCnt} 张 · 术语 ${gCnt} 条</div>
-          </div>
-          <div style="display:flex;gap:6px;">
-            <button class="btn ghost" onclick="selectMaterialFromModal('${m.id}')">调用</button>
-            <button class="btn ghost" style="color:#d05a55;" onclick="deleteMaterialCascade('${m.id}')">删除</button>
-          </div>
-        </div>
-      `;
-    }).join('');
-    openModal('回看记忆（删除会同步清理闪卡与术语）', html, null);
-  });
-
-  // 教材生成笔记后自动写入教材记忆，并让新建闪卡/术语带上当前教材 ID
-  const _origNotesClick = $('#notesRun')?.onclick;
-  const _curMatId = () => getActiveMaterial()?.id || '';
-  const _origAddCards = addCards;
-  addCards = function(arr) {
-    const mid = _curMatId();
-    _origAddCards(arr.map((x) => ({ ...x, materialId: x.materialId || mid })));
-  };
-  const _origAddGlossary = addGlossary;
-  addGlossary = function(arr) {
-    const mid = _curMatId();
-    _origAddGlossary(arr.map((x) => ({ ...x, materialId: x.materialId || mid })));
-  };
-
-  // 各部分「全部清空」按钮
-  $('#notesClearAll')?.addEventListener('click', () => {
-    if (!confirm('确定清空当前教材梳理输入与输出吗？')) return;
-    $('#notesInput').value = '';
-    $('#notesOutput').innerHTML = '<p class="placeholder">生成的笔记会显示在这里。</p>';
-    $('#notesExport').disabled = true;
-    $('#notesActions').style.display = 'none';
-  });
-
-  $('#qaClearAll')?.addEventListener('click', () => {
-    if (!confirm('确定清空当前问答记录吗？')) return;
-    $('#qaLog').innerHTML = '';
-    toast('已清空问答记录');
-  });
-
-  $('#cardsClearAll')?.addEventListener('click', () => {
-    if (!confirm('确定清空全部闪卡吗？建议先导出备份。')) return;
-    saveCards([]);
-    renderCardList();
-    toast('已清空全部闪卡');
-  });
-
-  $('#glossaryClearAll')?.addEventListener('click', () => {
-    if (!confirm('确定清空全部术语吗？建议先导出备份。')) return;
-    saveGlossary([]);
-    renderGlossary();
-    toast('已清空全部术语');
-  });
-
-  renderMaterialSelect();
-  refreshStorageHint();
-   
   /* ======================================================================
      启动
      ====================================================================== */
   marked.setOptions({ breaks: true, gfm: true });
   initSettings();
+  initMemoryBar();
   initNotes();
   initExam();
-  initQA();
   initCards();
   initGlossary();
+  initGlobalAISidebar();
+  renderMaterialSelect();
+  const initialMat = getActiveMaterial();
+  if (initialMat) {
+    $('#notesChapterTitle').value = initialMat.title || '';
+    $('#notesSourceType').value = initialMat.sourceType || 'textbook';
+    $('#notesInput').value = initialMat.rawInput || '';
+    if (initialMat.organizedMd) {
+      renderMarkdown($('#notesOutput'), initialMat.organizedMd);
+      $('#notesExport').disabled = false;
+      $('#notesActions').style.display = 'flex';
+    }
+  }
+  refreshStorageHint();
   refreshModelChip();
 })();
